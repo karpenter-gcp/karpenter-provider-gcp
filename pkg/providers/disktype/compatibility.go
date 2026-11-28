@@ -74,7 +74,7 @@ func mustLoadCompatibility() map[string][]string {
 		panic(fmt.Sprintf("parsing machine-pd-compatibility.json: %v", err))
 	}
 
-	// PDCSI does not yet include Z4D. Prefer its entry when available.
+	// TODO: Remove this fallback when the vendored PDCSI ConfigMap includes Z4D.
 	// https://cloud.google.com/compute/docs/storage-optimized-machines#supported_disk_types_for_z4d
 	if _, ok := raw["z4d"]; !ok {
 		raw["z4d"] = map[string]bool{
@@ -86,7 +86,7 @@ func mustLoadCompatibility() map[string][]string {
 		}
 	}
 
-	// PDCSI does not yet include Z4M. Prefer its entry when available.
+	// TODO: Remove this fallback when the vendored PDCSI ConfigMap includes Z4M.
 	// https://cloud.google.com/compute/docs/storage-optimized-machines#supported_disk_types_for_z4m
 	if _, ok := raw["z4m"]; !ok {
 		raw["z4m"] = map[string]bool{
@@ -125,6 +125,7 @@ func Family(instanceType string) string {
 func LabelsForInstanceType(instanceType string) (map[string]string, bool) {
 	labels, ok := LabelsForFamily(Family(instanceType))
 	// Family-level PDCSI data cannot express Z4M minimum sizes for Hyperdisk Extreme.
+	// TODO: Remove this filter when PDCSI-derived compatibility enforces the same size restriction.
 	// https://cloud.google.com/compute/docs/storage-optimized-machines#supported_disk_types_for_z4m
 	switch instanceType {
 	case "z4m-highmem-16", "z4m-highmem-32":

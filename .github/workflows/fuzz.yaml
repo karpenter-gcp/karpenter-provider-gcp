@@ -1,0 +1,108 @@
+name: Fuzz
+
+# Long exploration of every Go fuzz target on main. Pull requests and pushes run a
+# short pass in ci.yaml (`make ci`); this workflow is the one that builds up coverage:
+# it keeps the corpus between runs, so each night starts where the last one stopped.
+#
+# A crasher in code that reads requester-controlled bytes can be a vulnerability.
+# The run goes red and keeps the failing input as an artifact; it deliberately does
+# not open a public issue (see SECURITY.md).
+
+on:
+  schedule:
+    # Nightly. GitHub evicts a cache entry that has not been used for 7 days, so a
+    # weekly schedule could lose the corpus it exists to keep.
+    - cron: '15 4 * * *'
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: Time to explore each fuzz target, as a Go duration (for example 20m)
+        type: string
+        default: 5m
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run at a time: two runs would grow the same corpus from the same starting point.
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Fuzz (Go)
+    if: github.repository == 'karpenter-gcp/karpenter-provider-gcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Read by `make fuzz` as a shell variable, so the input is never run as code.
+      FUZZTIME: ${{ inputs.fuzztime || '5m' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Go toolchain
+        id: go-toolchain
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore Go build cache
+        # Reuse the build cache that CI saves on main; this job never writes it.
+        uses: cloudx-io/setup-go@main
+        with:
+          go-version: ${{ steps.go-toolchain.outputs.go-version }}
+          cache-key-prefix: presubmit
+          cache-dependency-path: '**/go.*'
+          save: false
+
+      - name: Locate fuzz corpus
+        id: fuzz-corpus
+        run: echo "dir=$(go env GOCACHE)/fuzz" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fuzz corpus
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ steps.fuzz-corpus.outputs.dir }}
+          key: fuzz-corpus-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ runner.os }}-
+
+      - name: Fuzz
+        run: make fuzz
+
+      # Only main saves the corpus. It is kept after a failure too: the corpus is not
+      # where Go puts the crasher, and exploration up to that point is still progress.
+      - name: Save fuzz corpus
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.fuzz-corpus.outputs.dir }}
+          key: fuzz-corpus-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Retain fuzz crashers
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fuzz-crashers
+          path: pkg/**/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Explain the failure
+        if: ${{ failure() }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### Fuzzing failed
+
+          The log names the failing target and the file Go wrote. Download the
+          `fuzz-crashers` artifact, copy the file into the package's
+          `testdata/fuzz/<Target>/`, and reproduce it with
+          `go test ./pkg/<package> -run '<Target>/<file>'`. After the fix, commit
+          the file as a regression case.
+
+          A crasher in untrusted-input handling can be a vulnerability. Triage it
+          privately as described in SECURITY.md; do not open a public issue or
+          pull request that discloses it before it is fixed.
+          EOF

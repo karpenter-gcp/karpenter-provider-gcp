@@ -17,6 +17,10 @@ jobs:
   presubmit:
     name: Lint and tests
     runs-on: ubuntu-latest
+    env:
+      # `make ci` explores every fuzz target for this long (see `make fuzz`). The
+      # longer exploration runs nightly in fuzz.yaml.
+      FUZZTIME: 20s
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -43,6 +47,19 @@ jobs:
       - name: Install toolchain
         run: make toolchain
 
+      - name: Locate fuzz corpus
+        id: fuzz-corpus
+        run: echo "dir=$(go env GOCACHE)/fuzz" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fuzz corpus
+        # Start from the corpus the nightly Fuzz workflow grew on main. This job only
+        # reads it, so a pull request cannot add entries to the cache main uses.
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ steps.fuzz-corpus.outputs.dir }}
+          key: fuzz-corpus-${{ runner.os }}-${{ github.sha }}
+          restore-keys: fuzz-corpus-${{ runner.os }}-
+
       - name: Restore lint analysis cache
         id: lint-cache
         uses: actions/cache/restore@v6.1.0
@@ -62,6 +79,17 @@ jobs:
 
       - name: Verify
         run: make ci
+
+      - name: Retain fuzz crashers
+        # Go writes a failing input under testdata/fuzz on the runner; keep it so the
+        # failure can be reproduced and committed as a regression case.
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fuzz-crashers
+          path: pkg/**/testdata/fuzz/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Save lint analysis cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lint-cache.outputs.cache-hit != 'true'

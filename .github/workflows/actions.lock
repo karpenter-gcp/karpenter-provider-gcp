@@ -7,6 +7,7 @@ workflows:
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
+        - 'actions/upload-artifact@v7.0.2'
         - 'cloudx-io/setup-go@main'
         - 'golangci/golangci-lint-action@v9.3.0'
     '.github/workflows/development-image.yaml':
@@ -15,6 +16,12 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'cloudx-io/setup-go@main'
         - 'ko-build/setup-ko@v0.10'
+    '.github/workflows/fuzz.yaml':
+        - 'actions/cache@v6.1.0'
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-go@v7.1.0'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'cloudx-io/setup-go@main'
     '.github/workflows/maintenance.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/create-github-app-token@v3.4.0'

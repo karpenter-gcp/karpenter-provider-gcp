@@ -171,6 +171,18 @@ This guides breaks down into two parts
    make run
    ```
 
+### Fuzz tests
+
+Code that decodes or verifies bytes an untrusted party controls, such as the CSR request field and the proofs inside it, has native Go fuzz targets (`func FuzzXxx(f *testing.F)`) in a `fuzz_test.go` or `*_fuzz_test.go` file next to the code. A target is narrow, fast and deterministic. It has seeds for a valid input and its empty, truncated and corrupted forms, and asserts a property: arbitrary input never panics, a rejected input yields no result, and an accepted input satisfies what the caller relies on. If a signature or checksum stops mutated bytes from reaching the logic that matters, add a second target that fuzzes the fields and signs or encodes the input itself (see `pkg/controllers/csr/fuzz_test.go`). Fuzz where a bug would be a vulnerability, not everywhere; the [Greptile rules](.greptile/rules.md) list what to fuzz and link the Go, CNCF, OSS-Fuzz and OpenSSF guidance behind them.
+
+`make ut-test` runs every seed as an ordinary unit test. `make fuzz` explores each target for `FUZZTIME` (15s by default; `FUZZTIME=0` skips) and runs in `make ci`; `make fuzz-targets` lists them. Pull requests and pushes to `main` explore for 20s, starting from the corpus the nightly `Fuzz` workflow keeps on `main`. That workflow explores each target for 5m (a manual run takes a duration) and saves the grown corpus, so coverage builds up from night to night. To explore one target for longer locally:
+
+```bash
+go test ./pkg/controllers/csr -run '^$' -fuzz '^FuzzParseKubeletClientRequest$' -fuzztime 5m
+```
+
+When fuzzing finds a failure, Go prints the path of the failing input and writes it under `testdata/fuzz/<Target>/`. CI keeps those files as the `fuzz-crashers` artifact for 7 days. Fix the bug and commit that file as a regression case. A crasher in untrusted-input handling can be a vulnerability: if it is not yet fixed, handle it as `SECURITY.md` describes instead of in a public issue or pull request.
+
 ### End-to-end tests
 
 E2e tests run against a real GKE cluster. The cluster is **not** torn down between runs — it is reused across test sessions to save setup time.

@@ -6,6 +6,10 @@
 
 ## v0.9.0
 
+### Upgrading from v0.8.0 or earlier: CSR approval is restricted
+
+v0.8.2 fixed a security issue in kubelet client CSR approval ([GHSA-54c4-fghw-84cc](https://github.com/karpenter-gcp/karpenter-provider-gcp/security/advisories/GHSA-54c4-fghw-84cc)). The controller approves a `kube-apiserver-client-kubelet` CSR only for a node that belongs to a Karpenter NodeClaim. It does not approve `kubelet-serving` CSRs. The chart ClusterRole keeps only `get`, `list` and `watch` on `certificatesigningrequests`, `update` on `certificatesigningrequests/approval`, and `approve` for the `kube-apiserver-client-kubelet` signer. If you manage this ClusterRole outside the chart, or if you relied on Karpenter to approve CSRs for other nodes, update your setup before you upgrade. See [CSR approval](docs/security/csr-approval.md).
+
 ### Default memory and CPU reservations follow the GKE density-aware formula
 
 New nodes whose selected bootstrap release is `1.36.6-gke.1146000` or later, including every 1.37 release, reserve memory as the lower of the earlier tiered reservation and `15 MiB × maxPods + BaseOverhead` (500 MiB on COS, 700 MiB on Ubuntu), and cap the CPU reservation at 1000m, matching GKE node pools. On a 16 GiB COS node with 110 pods the memory reservation falls from 2662 MiB to 2150 MiB, so nodes report more allocatable memory and workloads may pack onto fewer nodes. Existing nodes are unchanged until replaced. Node classes with the `Custom` image family keep the earlier formula.

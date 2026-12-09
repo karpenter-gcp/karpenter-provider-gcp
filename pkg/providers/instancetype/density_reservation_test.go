@@ -32,8 +32,8 @@ import (
 )
 
 const (
-	preDensityRelease = "1.37.2-gke.1324999"
-	densityRelease    = "1.37.2-gke.1325000"
+	preDensityRelease = "1.36.5-gke.2370002"
+	densityRelease    = "1.36.6-gke.1146000"
 )
 
 // newReservationTestProvider offers one amd64 and one arm64 machine type with

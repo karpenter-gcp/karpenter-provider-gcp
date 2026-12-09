@@ -1063,11 +1063,10 @@ func TestSelectZone_SpotReturnsICEWhenAllZonesUnavailable(t *testing.T) {
 		"should return InsufficientCapacityError when all zones are exhausted for spot")
 }
 
-// amd64InstanceType returns a minimal InstanceType with amd64 architecture requirements.
-func zonalOffering(capacityType, zone string, price float64) *cloudprovider.Offering {
+func zonalOffering(capacityType, zone string) *cloudprovider.Offering {
 	return &cloudprovider.Offering{
 		Available: true,
-		Price:     price,
+		Price:     1.0,
 		Requirements: scheduling.NewRequirements(
 			scheduling.NewRequirement(karpv1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, capacityType),
 			scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, zone),
@@ -1090,10 +1089,10 @@ func TestSelectZone_OnlyPicksZonesTheInstanceTypeIsOfferedIn(t *testing.T) {
 			}
 			instanceType := &cloudprovider.InstanceType{
 				Name:      "t2a-standard-2",
-				Offerings: cloudprovider.Offerings{zonalOffering(capacityType, "us-central1-a", 1.0)},
+				Offerings: cloudprovider.Offerings{zonalOffering(capacityType, "us-central1-a")},
 			}
 
-			// On-demand zone choice is random, so repeat until an unoffered pick is certain to show.
+			// On-demand zone choice is random, so repeat to make an unoffered pick all but certain to show.
 			for range 100 {
 				zone, err := p.selectZone(context.Background(), &karpv1.NodeClaim{}, instanceType, capacityType)
 				require.NoError(t, err)
@@ -1116,7 +1115,7 @@ func TestSelectZone_ReturnsICEWhenCapacityTypeIsNotOfferedInAnyClusterZone(t *te
 			}
 			instanceType := &cloudprovider.InstanceType{
 				Name:      "t2a-standard-2",
-				Offerings: cloudprovider.Offerings{zonalOffering(capacityType, "us-central1-f", 1.0)},
+				Offerings: cloudprovider.Offerings{zonalOffering(capacityType, "us-central1-f")},
 			}
 
 			zone, err := p.selectZone(context.Background(), &karpv1.NodeClaim{}, instanceType, capacityType)
@@ -1125,6 +1124,65 @@ func TestSelectZone_ReturnsICEWhenCapacityTypeIsNotOfferedInAnyClusterZone(t *te
 	}
 }
 
+// An offering for one capacity type says nothing about the other: the zone must
+// offer the type for the capacity type being launched.
+func TestSelectZone_IgnoresOfferingsOfTheOtherCapacityType(t *testing.T) {
+	t.Parallel()
+
+	for capacityType, other := range map[string]string{
+		karpv1.CapacityTypeOnDemand: karpv1.CapacityTypeSpot,
+		karpv1.CapacityTypeSpot:     karpv1.CapacityTypeOnDemand,
+	} {
+		t.Run(capacityType, func(t *testing.T) {
+			t.Parallel()
+
+			p := &DefaultProvider{
+				gkeProvider:          &fakeGKEProvider{zones: []string{"us-central1-a", "us-central1-b"}},
+				unavailableOfferings: unavailableofferings.NewUnavailableOfferings(),
+			}
+			instanceType := &cloudprovider.InstanceType{
+				Name: "t2a-standard-2",
+				Offerings: cloudprovider.Offerings{
+					zonalOffering(other, "us-central1-a"),
+					zonalOffering(other, "us-central1-b"),
+				},
+			}
+
+			zone, err := p.selectZone(context.Background(), &karpv1.NodeClaim{}, instanceType, capacityType)
+			require.True(t, cloudprovider.IsInsufficientCapacityError(err), "zone=%q err=%v", zone, err)
+		})
+	}
+}
+
+// Offering.Available is a snapshot of the ICE cache taken when the instance type was
+// built. selectZone reads the live cache, so a stale Available=false must not hide a
+// zone whose ICE entry has expired.
+func TestSelectZone_UnavailableOfferingStillCountsAsOffered(t *testing.T) {
+	t.Parallel()
+
+	for _, capacityType := range []string{karpv1.CapacityTypeOnDemand, karpv1.CapacityTypeSpot} {
+		t.Run(capacityType, func(t *testing.T) {
+			t.Parallel()
+
+			p := &DefaultProvider{
+				gkeProvider:          &fakeGKEProvider{zones: []string{"us-central1-a", "us-central1-b"}},
+				unavailableOfferings: unavailableofferings.NewUnavailableOfferings(),
+			}
+			offering := zonalOffering(capacityType, "us-central1-a")
+			offering.Available = false
+			instanceType := &cloudprovider.InstanceType{
+				Name:      "t2a-standard-2",
+				Offerings: cloudprovider.Offerings{offering},
+			}
+
+			zone, err := p.selectZone(context.Background(), &karpv1.NodeClaim{}, instanceType, capacityType)
+			require.NoError(t, err)
+			require.Equal(t, "us-central1-a", zone)
+		})
+	}
+}
+
+// amd64InstanceType returns a minimal InstanceType with amd64 architecture requirements.
 func amd64InstanceType() *cloudprovider.InstanceType {
 	return &cloudprovider.InstanceType{
 		Requirements: scheduling.NewRequirements(

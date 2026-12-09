@@ -38,6 +38,10 @@ func TestIsDensityAwareReservationRelease(t *testing.T) {
 		{"1.36.6-gke.1146000", true},
 		{"v1.36.6-gke.1146000", true},
 		{"1.36.6-gke.1403000", true},
+		// Numeric, not lexical, field comparison.
+		{"1.36.6-gke.99", false},
+		{"1.36.6-gke.10000000", true},
+		{"1.36.10-gke.1", true},
 		{"1.36.9-gke.1", true},
 		{"1.37.0-gke.1", true},
 		{"1.37.1-gke.1552000", true},

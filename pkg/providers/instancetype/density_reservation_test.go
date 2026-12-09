@@ -29,11 +29,13 @@ import (
 
 	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/apis/v1alpha1"
 	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/operator/options"
+	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/utils"
 )
 
 const (
+	densityRelease = utils.DensityAwareReservationMinRelease
+	// preDensityRelease is the last 1.36 build measured on the earlier formula.
 	preDensityRelease = "1.36.5-gke.2370002"
-	densityRelease    = "1.36.6-gke.1146000"
 )
 
 // newReservationTestProvider offers one amd64 and one arm64 machine type with

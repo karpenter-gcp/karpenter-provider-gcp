@@ -1064,6 +1064,67 @@ func TestSelectZone_SpotReturnsICEWhenAllZonesUnavailable(t *testing.T) {
 }
 
 // amd64InstanceType returns a minimal InstanceType with amd64 architecture requirements.
+func zonalOffering(capacityType, zone string, price float64) *cloudprovider.Offering {
+	return &cloudprovider.Offering{
+		Available: true,
+		Price:     price,
+		Requirements: scheduling.NewRequirements(
+			scheduling.NewRequirement(karpv1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, capacityType),
+			scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, zone),
+		),
+	}
+}
+
+// A cluster can span zones where a machine type is not offered. The instance type
+// then has no offering in that zone, and GCE rejects an insert there.
+func TestSelectZone_OnlyPicksZonesTheInstanceTypeIsOfferedIn(t *testing.T) {
+	t.Parallel()
+
+	for _, capacityType := range []string{karpv1.CapacityTypeOnDemand, karpv1.CapacityTypeSpot} {
+		t.Run(capacityType, func(t *testing.T) {
+			t.Parallel()
+
+			p := &DefaultProvider{
+				gkeProvider:          &fakeGKEProvider{zones: []string{"us-central1-a", "us-central1-b", "us-central1-c"}},
+				unavailableOfferings: unavailableofferings.NewUnavailableOfferings(),
+			}
+			instanceType := &cloudprovider.InstanceType{
+				Name:      "t2a-standard-2",
+				Offerings: cloudprovider.Offerings{zonalOffering(capacityType, "us-central1-a", 1.0)},
+			}
+
+			// On-demand zone choice is random, so repeat until an unoffered pick is certain to show.
+			for range 100 {
+				zone, err := p.selectZone(context.Background(), &karpv1.NodeClaim{}, instanceType, capacityType)
+				require.NoError(t, err)
+				require.Equal(t, "us-central1-a", zone)
+			}
+		})
+	}
+}
+
+func TestSelectZone_ReturnsICEWhenCapacityTypeIsNotOfferedInAnyClusterZone(t *testing.T) {
+	t.Parallel()
+
+	for _, capacityType := range []string{karpv1.CapacityTypeOnDemand, karpv1.CapacityTypeSpot} {
+		t.Run(capacityType, func(t *testing.T) {
+			t.Parallel()
+
+			p := &DefaultProvider{
+				gkeProvider:          &fakeGKEProvider{zones: []string{"us-central1-b", "us-central1-c"}},
+				unavailableOfferings: unavailableofferings.NewUnavailableOfferings(),
+			}
+			instanceType := &cloudprovider.InstanceType{
+				Name:      "t2a-standard-2",
+				Offerings: cloudprovider.Offerings{zonalOffering(capacityType, "us-central1-f", 1.0)},
+			}
+
+			zone, err := p.selectZone(context.Background(), &karpv1.NodeClaim{}, instanceType, capacityType)
+			require.True(t, cloudprovider.IsInsufficientCapacityError(err), "zone=%q err=%v", zone, err)
+		})
+	}
+}
+
 func amd64InstanceType() *cloudprovider.InstanceType {
 	return &cloudprovider.InstanceType{
 		Requirements: scheduling.NewRequirements(

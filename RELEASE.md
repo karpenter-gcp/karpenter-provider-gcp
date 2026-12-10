@@ -47,18 +47,18 @@ All specs must pass before merging. Once green, get the PR reviewed and merged i
 
 ### 3. Create release branch and tag
 
-After the release PR is merged, fetch `main` from the project repository and create the branch and tag. The commands use the repository URL, not a remote name, because a local `origin` can point to a fork. Pushing to a URL does not update remote-tracking refs such as `origin/release-X.Y`, so capture the commit from the fetch:
+After the release PR is merged, fetch `main` from the project repository and create the branch and tag. The commands use the repository URL, not a remote name, because a local `origin` can point to a fork. Pushing to a URL does not update remote-tracking refs such as `origin/release-X.Y`, so take the commit from the merged release PR (`<N>`), not from a local ref. `main` can move past it if other PRs merge:
 
 ```bash
 UPSTREAM=https://github.com/karpenter-gcp/karpenter-provider-gcp.git
 
 # Capture the exact commit SHA — never rely on HEAD when tagging
-git fetch "$UPSTREAM" main
-COMMIT=$(git rev-parse FETCH_HEAD)
+COMMIT=$(gh pr view <N> --repo karpenter-gcp/karpenter-provider-gcp --json mergeCommit --jq .mergeCommit.oid)
 echo "Tagging commit: $COMMIT"
 
-# Confirm COMMIT is the merge commit of the release PR
-gh pr view <N> --repo karpenter-gcp/karpenter-provider-gcp --json mergeCommit --jq '.mergeCommit.oid'
+# Fails if COMMIT is not on main
+git fetch "$UPSTREAM" main
+git merge-base --is-ancestor "$COMMIT" FETCH_HEAD
 
 # Create and push the release branch (pattern: release-X.Y, never release-X.Y.Z)
 git push "$UPSTREAM" "$COMMIT:refs/heads/release-X.Y"

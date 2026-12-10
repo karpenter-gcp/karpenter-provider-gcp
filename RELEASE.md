@@ -47,24 +47,20 @@ All specs must pass before merging. Once green, get the PR reviewed and merged i
 
 ### 3. Create release branch and tag
 
-After the release PR is merged, fetch `main` from the project repository and create the branch and tag. The commands use the repository URL, not a remote name, because a local `origin` can point to a fork. Pushing to a URL does not update remote-tracking refs such as `origin/release-X.Y`, so take the commit from the merged release PR (`<N>`), not from a local ref. `main` can move past it if other PRs merge:
+After the release PR is merged, fetch latest `main` and create the branch and tag. Take the commit from the merged release PR (`<N>`), because `main` can move past it if other PRs merge:
 
 ```bash
-UPSTREAM=https://github.com/karpenter-gcp/karpenter-provider-gcp.git
+git fetch origin
 
 # Capture the exact commit SHA — never rely on HEAD when tagging
 COMMIT=$(gh pr view <N> --repo karpenter-gcp/karpenter-provider-gcp --json mergeCommit --jq .mergeCommit.oid)
 echo "Tagging commit: $COMMIT"
 
 # Fails if COMMIT is not on main
-git fetch "$UPSTREAM" main
-git merge-base --is-ancestor "$COMMIT" FETCH_HEAD
+git merge-base --is-ancestor "$COMMIT" origin/main
 
 # Create and push the release branch (pattern: release-X.Y, never release-X.Y.Z)
-git push "$UPSTREAM" "$COMMIT:refs/heads/release-X.Y"
-
-# Confirm the remote release branch points to COMMIT
-git ls-remote "$UPSTREAM" refs/heads/release-X.Y
+git push origin "$COMMIT:refs/heads/release-X.Y"
 
 # Create a signed tag on the explicit SHA
 git tag -s vX.Y.0 "$COMMIT" -m "Release vX.Y.0"
@@ -72,7 +68,7 @@ git tag -s vX.Y.0 "$COMMIT" -m "Release vX.Y.0"
 # Verify the tag object points to the right commit before pushing
 git cat-file -p vX.Y.0 | head -3
 
-git push "$UPSTREAM" vX.Y.0
+git push origin vX.Y.0
 ```
 
 ### 4. Wait for builds and verify published artefacts
@@ -189,9 +185,10 @@ Post a release announcement to **#karpenter-gcp** on [Kubernetes Slack](https://
 3. Tag the tip of `release-X.Y` and push:
 
    ```bash
+   git fetch origin
+
    # Capture the exact commit SHA — never rely on HEAD when tagging
-   git fetch https://github.com/karpenter-gcp/karpenter-provider-gcp.git release-X.Y
-   COMMIT=$(git rev-parse FETCH_HEAD)
+   COMMIT=$(git rev-parse origin/release-X.Y)
    echo "Tagging commit: $COMMIT"
 
    # Create a signed tag on the explicit SHA

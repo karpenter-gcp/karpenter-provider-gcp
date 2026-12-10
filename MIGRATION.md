@@ -16,6 +16,12 @@ New nodes whose selected bootstrap release is `1.36.6-gke.1146000` or later, inc
 
 To keep the earlier values, set `spec.kubeletConfiguration.kubeReserved` `cpu` and `memory` explicitly. See [Default CPU and memory reservations](docs/examples/advanced.md#default-cpu-and-memory-reservations).
 
+### System memory protection follows each node's `kubeReserved` memory
+
+On GKE `1.36.6-gke.1146000` and later, nodes set `memory.min` on `system.slice` from the `MEMORY_RESERVED_MB` value in their bootstrap configuration, which protects that much memory for system services from reclaim. Karpenter copied that value from the source node pool, so every node got the source pool's reservation regardless of its size (for example, 1819 MiB from an `n2-standard-2` pool), and nodes with 2 GiB of memory ran out of memory during boot. Karpenter now sets it to each node's own `kubeReserved` `memory`, so the protected amount matches what the kubelet withholds from pods. Existing nodes are unchanged until replaced.
+
+If you set a low `spec.kubeletConfiguration.kubeReserved` `memory`, the container runtime and other system services get that lower protection instead of the source pool's value. Karpenter does not cap the value; a reservation close to the machine's memory can make the node run out of memory during boot. See [Default CPU and memory reservations](docs/examples/advanced.md#default-cpu-and-memory-reservations).
+
 ### Karpenter creates the Node on GKE control plane node creation clusters
 
 On clusters with `nodeCreationConfig.nodeCreationMode = VIA_CONTROL_PLANE`, GKE does not create a `Node` for Karpenter VMs, so NodeClaims never registered. The controller now creates the `Node` for NodeClaims whose kubelet certificate it approved. The chart adds `create` to the `nodes` rule of the core ClusterRole; operators who manage that ClusterRole themselves must add it. `VIA_KUBELET` clusters see no change: Karpenter never creates a `Node` there. See [Node creation](docs/node-creation.md).

@@ -77,7 +77,14 @@ The tag push starts the [release workflow](.github/workflows/release.yaml), whic
 
 - Confirm the workflow run is for the exact signed tag and release commit.
 - Wait for both `image-publish` and `package-chart` to complete successfully. Stop on failure; do not overwrite the tag or automatically rerun publication.
-- The image job pushes `vX.Y.0` to GHCR before it signs and attests the image, so a failure in a later step leaves an unsigned tag. If `Publish image` fails after the push because of a transient Sigstore error (for example, a Rekor `createLogEntryConflict` 409 whose existing entry is the same run's own signature), a maintainer may rerun only the failed job once with `gh run rerun <run-id> --failed`. Then confirm that `vX.Y.0` still resolves to the same digest and verify the signature and build provenance below. Stop if the rerun fails.
+- The image job pushes `vX.Y.0` to GHCR before it signs and attests the image, so a failure in a later step leaves an unsigned tag. If `Publish image` fails after the push because of a transient Sigstore error (for example, a Rekor `createLogEntryConflict` 409 whose existing entry is the same run's own signature), a maintainer may rerun only the `Publish image` job once. Chart recovery stays the separate path in the next bullet.
+
+  ```bash
+  JOB_ID=$(gh run view <run-id> --json jobs --jq '.jobs[] | select(.name == "Publish image") | .databaseId')
+  gh run rerun <run-id> --job "$JOB_ID"
+  ```
+
+  Then confirm that `vX.Y.0` still resolves to the same digest and verify the signature and build provenance below. Stop if the rerun fails.
 - The chart job stops if either chart version is already published or either package cannot be listed. After partial publication, recover only the missing chart from the original attempt's retained `release-charts` artifact for the exact tag and commit. Verify the original archive/provenance and byte-for-byte agreement of its counterpart with the already-published chart before recovery. If that artifact has expired or is unavailable, stop rather than rebuild, re-sign or overwrite a published version.
 - Verify that the published image and both charts are available, then verify their signatures and build provenance using the commands below. Workflow success alone is not sufficient evidence of artifact availability or successful client-side verification.
 

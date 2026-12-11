@@ -105,9 +105,8 @@ func (p reproTypes) LivenessProbe(*http.Request) error { return nil }
 func (p reproTypes) List(context.Context, *v1alpha1.GCENodeClass) ([]*corecloud.InstanceType, error) {
 	return p.variants, nil
 }
-func (p reproTypes) UpdateInstanceTypes(context.Context) error         { return nil }
-func (p reproTypes) UpdateInstanceTypeOfferings(context.Context) error { return nil }
-func (p reproTypes) GetMachineType(string) *computepb.MachineType      { return p.machine }
+func (p reproTypes) UpdateInstanceTypes(context.Context) error    { return nil }
+func (p reproTypes) GetMachineType(string) *computepb.MachineType { return p.machine }
 
 type reproGKE struct{}
 

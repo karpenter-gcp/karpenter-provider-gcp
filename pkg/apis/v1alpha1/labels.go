@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"fmt"
 	"regexp"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -116,6 +117,8 @@ var (
 	LabelGKEReadinessMasqAgentReady        = "node.kubernetes.io/masq-agent-ds-ready"
 	LabelGKEReadinessNetdReady             = "cloud.google.com/gke-netd-ready"
 	LabelGKEReadinessNodeLocalDNSReady     = "addon.gke.io/node-local-dns-ds-ready"
+	LabelGKEGCFS                           = "cloud.google.com/gke-gcfs"
+	LabelGKEImageStreaming                 = "cloud.google.com/gke-image-streaming"
 
 	// GKEReadinessLabelKeys are the GKE readiness-gate label keys that Karpenter
 	// preserves from the source instance template when building a provisioned node's
@@ -129,6 +132,9 @@ var (
 		LabelGKEReadinessNetdReady,
 		LabelGKEReadinessNodeLocalDNSReady,
 	}
+
+	// GKEInheritedLabelKeys adds the source pool's image streaming labels to GKEReadinessLabelKeys.
+	GKEInheritedLabelKeys = slices.Concat(GKEReadinessLabelKeys, []string{LabelGKEGCFS, LabelGKEImageStreaming})
 
 	// LabelGKEAccelerator is the GPU accelerator type label required by the NVIDIA device plugin
 	// DaemonSet's nodeAffinity. GKE injects it on native GPU node pools; Karpenter must inject

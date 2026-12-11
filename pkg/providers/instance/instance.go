@@ -1364,7 +1364,7 @@ func (p *DefaultProvider) setupInstanceMetadata(ctx context.Context, sourceMetad
 }
 
 func (p *DefaultProvider) buildTargetMetadata(ctx context.Context, target *metadata.InstanceMetadata, sourceMetadata *compute.Metadata, nodeClass *v1alpha1.GCENodeClass, instanceType *cloudprovider.InstanceType, nodeClaim *karpv1.NodeClaim, provisioningModel string, isGPUInstance bool) {
-	inheritedKubeLabels, inheritedRegistrationLabels := inheritedReadinessLabels(sourceMetadata)
+	inheritedKubeLabels, inheritedRegistrationLabels := inheritedBootstrapLabels(sourceMetadata)
 	kubeLabels := p.bootstrapKubeLabels(nodeClass, nodeClaim)
 	registrationLabels := p.bootstrapKubeEnvLabels(nodeClass, nodeClaim)
 	mergeMissingLabels(kubeLabels, inheritedKubeLabels)
@@ -1457,7 +1457,7 @@ func instanceFamily(instanceType *cloudprovider.InstanceType) string {
 	return ""
 }
 
-func inheritedReadinessLabels(sourceMetadata *compute.Metadata) (map[string]string, map[string]string) {
+func inheritedBootstrapLabels(sourceMetadata *compute.Metadata) (map[string]string, map[string]string) {
 	values := map[string]string{}
 	if sourceMetadata != nil {
 		for _, item := range sourceMetadata.Items {
@@ -1467,12 +1467,12 @@ func inheritedReadinessLabels(sourceMetadata *compute.Metadata) (map[string]stri
 			values[item.Key] = ptr.Deref(item.Value, "")
 		}
 	}
-	return filterReadinessLabels(parseLabelString(values[metadata.KubeLabelsKey])), filterReadinessLabels(nodeLabelsFromKubeEnv(values[metadata.KubeEnvKey]))
+	return filterInheritedLabels(parseLabelString(values[metadata.KubeLabelsKey])), filterInheritedLabels(nodeLabelsFromKubeEnv(values[metadata.KubeEnvKey]))
 }
 
-func filterReadinessLabels(labels map[string]string) map[string]string {
+func filterInheritedLabels(labels map[string]string) map[string]string {
 	filtered := map[string]string{}
-	for _, key := range v1alpha1.GKEReadinessLabelKeys {
+	for _, key := range v1alpha1.GKEInheritedLabelKeys {
 		if value, ok := labels[key]; ok {
 			filtered[key] = value
 		}

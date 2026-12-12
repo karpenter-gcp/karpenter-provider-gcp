@@ -49,7 +49,7 @@ The selected pool supplies credentials, cluster context, inherited kubelet confi
 
 COS uses the selected official image's GKE release. Ubuntu and opaque custom image IDs use an exact API-server version snapshot captured with image resolution. OS/date/image pins remain unchanged; see [Bootstrap release](image-selection.md#bootstrap-release).
 
-The provider retains `RENDERED_INSTALLABLES` and other source runtime policy unchanged under the compatibility assumption that they remain usable during ordinary maintenance-window version skew. This is not complete component synchronization. No target-version template pools are created by this fix, and explicit source-pool preference is unchanged.
+The provider retains `RENDERED_INSTALLABLES` and other source runtime policy unchanged under the compatibility assumption that they remain usable during ordinary maintenance-window version skew. The exceptions are two arguments of the `gke-node-internal-config` installable that GKE renders for the machine type of a pool: `MEMORY_RESERVED_MB` is set to the kubelet `kubeReserved.memory` of the node being launched, in MiB, and `MACHINE_TYPE` to its machine type. This is not complete component synchronization. No target-version template pools are created by this fix, and explicit source-pool preference is unchanged.
 
 ## Resolving the bootstrap pool's instance template
 
@@ -74,16 +74,16 @@ Karpenter reads kubelet bootstrap metadata from that instance template. Other in
 | Private-node setting                   | GCENodeClass `spec.networkConfig.enablePrivateNodes`; defaults to cluster private-node setting from GKE cluster config                                                                           |
 | Service account                        | GCENodeClass `spec.serviceAccount`, `DEFAULT_NODEPOOL_SERVICE_ACCOUNT`, or Compute Engine default service account                                                                                |
 | Service account scopes                 | Karpenter sets `cloud-platform`                                                                                                                                                                  |
-| Node labels                            | Rebuilt from Karpenter/provider target state, plus a known set of GKE readiness-gate labels carried over from the source pool template (see below)                                               |
+| Node labels                            | Rebuilt from Karpenter/provider target state, plus allowlisted GKE bootstrap labels carried over from the source pool template (see below)                                                       |
 | Node taints                            | Rebuilt from Karpenter/provider target state                                                                                                                                                     |
 | Image streaming cache size             | Recomputed for each node's machine type when the bootstrap pool uses image streaming, matching what GKE sets for that machine type                                                               |
 | Swap and zswap                         | Boot-disk swap from GCENodeClass `spec.linuxNodeConfig.swapConfig`; swap and zswap settings are never inherited from the bootstrap pool (see [Swap](examples/advanced.md#swap))                  |
 
-Labels and taints configured on the bootstrap pool (such as `workload=karpenter` or `dedicated=karpenter:NoSchedule`) are intentionally discarded. Karpenter-provisioned nodes receive only labels and taints that Karpenter explicitly controls, plus the GKE readiness-gate labels described below.
+Labels and taints configured on the bootstrap pool (such as `workload=karpenter` or `dedicated=karpenter:NoSchedule`) are intentionally discarded. Karpenter-provisioned nodes receive only labels and taints that Karpenter explicitly controls, plus the GKE bootstrap labels described below.
 
-### GKE readiness-gate labels
+### Inherited GKE bootstrap labels
 
-GKE gates its system DaemonSets on per-node readiness labels. As an exception to the discard rule above, Karpenter carries these labels over from the source pool's template so those DaemonSets schedule on provisioned nodes. Karpenter-owned labels still take precedence. The preserved keys are:
+GKE gates system DaemonSets and node capabilities on labels written into bootstrap metadata. As an exception to the discard rule above, Karpenter carries an explicit allowlist of these labels over from the source pool's template. Karpenter-owned labels still take precedence. The preserved keys are:
 
 - `projectcalico.org/ds-ready`
 - `node.kubernetes.io/kube-proxy-ds-ready`
@@ -91,6 +91,10 @@ GKE gates its system DaemonSets on per-node readiness labels. As an exception to
 - `node.kubernetes.io/masq-agent-ds-ready`
 - `cloud.google.com/gke-netd-ready`
 - `addon.gke.io/node-local-dns-ds-ready`
+- `cloud.google.com/gke-gcfs`
+- `cloud.google.com/gke-image-streaming`
+
+The GCFS and image-streaming labels are preserved only when present on the source template. Their corresponding containerd and node bootstrap configuration must also come from a GCFS-enabled bootstrap pool; labels alone do not enable image streaming.
 
 ## Upgrading from template pools
 

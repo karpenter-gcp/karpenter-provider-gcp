@@ -507,7 +507,7 @@ func (p *DefaultProvider) Adopt(ctx context.Context, nodeClaim *karpv1.NodeClaim
 	if err != nil || existing == nil {
 		return nil, err
 	}
-	numericID, err := ownedNumericID(existing, nodeClaim)
+	numericID, err := adoptedNumericID(existing, nodeClaim)
 	if err != nil {
 		return nil, cloudprovider.NewInsufficientCapacityError(err)
 	}
@@ -709,7 +709,7 @@ func (p *DefaultProvider) getOrCreateInstance(ctx context.Context, nodeClaim *ka
 			return nil, "", false, fmt.Errorf("failed to check if instance exists: %w", err)
 		}
 		if exists {
-			if _, err := ownedNumericID(existing, nodeClaim); err != nil {
+			if _, err := adoptedNumericID(existing, nodeClaim); err != nil {
 				return nil, "", false, cloudprovider.NewInsufficientCapacityError(err)
 			}
 			if candidate != zone {

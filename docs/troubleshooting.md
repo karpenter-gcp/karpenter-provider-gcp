@@ -400,7 +400,7 @@ Raise `sizeGiB` of the boot disk (`spec.disks[]` with `boot: true`) in the GCENo
 
 If a `NodeClaim` is deleted right after its creation and its Warning event `InsufficientCapacityError` says `InstanceIncarnationUnknown: instance "karpenter-<nodeclaim-name>" has no NodeClaim UID label`, a VM with that name already existed, but Karpenter cannot confirm that it launched that VM for the NodeClaim. Karpenter labels each VM it launches with the NodeClaim UID in the GCE label `karpenter-k8s-gcp-nodeclaim-uid`, and a VM launched by an earlier release has no such label. This happens when a launch that started before an upgrade is retried after it.
 
-If the existing VM carries the UID of a different NodeClaim, the event instead says `instance is owned by another NodeClaim`. Karpenter does not launch a second VM with the same name.
+If the existing VM carries the UID of a different NodeClaim, or a numeric ID other than the one recorded in the `karpenter.k8s.gcp/instance-numeric-id` annotation, the event instead says `instance is owned by another NodeClaim`. Karpenter does not launch a second VM with the same name.
 
 In both cases, no action is needed. Karpenter deletes the NodeClaim at once so that provisioning for other NodePools is not blocked, garbage-collects the leftover VM, and launches the replacement NodeClaim's VM. The disruption metric counts these deletions as insufficient capacity, and the pods nominated for the claim get the same Warning event.
 

@@ -19,15 +19,18 @@ package instance
 import (
 	"errors"
 	"fmt"
+	"strconv"
 
 	"google.golang.org/api/compute/v1"
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 
+	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/apis/v1alpha1"
 	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/utils"
 )
 
-// ErrInstanceOwnershipConflict reports a same-named VM that belongs to another
-// NodeClaim. Launching a second VM for the name would create a duplicate.
+// ErrInstanceOwnershipConflict reports a same-named VM that is not the one
+// launched for this NodeClaim: it belongs to another NodeClaim, or it is not the VM
+// whose ID the claim recorded. Launching a second VM for the name would create a duplicate.
 var ErrInstanceOwnershipConflict = errors.New("instance is owned by another NodeClaim")
 
 // ownedNumericID checks a same-named VM against the NodeClaim and returns the
@@ -45,4 +48,22 @@ func ownedNumericID(instance *compute.Instance, nodeClaim *karpv1.NodeClaim) (ui
 		return instance.Id, nil
 	}
 	return 0, fmt.Errorf("%w: instance %q belongs to NodeClaim UID %q, not %q", ErrInstanceOwnershipConflict, instance.Name, uid, nodeClaim.UID)
+}
+
+// adoptedNumericID is ownedNumericID for a VM found by name instead of inserted by
+// this call. Core merges the ID Create returns over the one recorded on the
+// NodeClaim, so a retried launch must not adopt a VM whose ID differs from the
+// recorded one: the label is readable by anyone who can read the NodeClaim, so a
+// same-named VM carrying it could otherwise replace the recorded incarnation. A VM
+// this call inserted takes its ID from the insert operation and is not checked, so
+// a stale annotation on a new claim does not block its launch.
+func adoptedNumericID(instance *compute.Instance, nodeClaim *karpv1.NodeClaim) (uint64, error) {
+	id, err := ownedNumericID(instance, nodeClaim)
+	if err != nil || id == 0 {
+		return id, err
+	}
+	if recorded := nodeClaim.Annotations[v1alpha1.AnnotationInstanceNumericID]; recorded != "" && recorded != strconv.FormatUint(id, 10) {
+		return 0, fmt.Errorf("%w: instance %q has ID %d, but NodeClaim %q recorded %s", ErrInstanceOwnershipConflict, instance.Name, id, nodeClaim.Name, recorded)
+	}
+	return id, nil
 }

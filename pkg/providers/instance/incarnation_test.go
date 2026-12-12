@@ -29,6 +29,7 @@ import (
 	karpv1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 
+	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/apis/v1alpha1"
 	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/utils"
 )
 
@@ -234,4 +235,89 @@ func TestCreateStopsWhenAZonalInstanceBelongsToAnotherClaim(t *testing.T) {
 	require.True(t, cloudprovider.IsInsufficientCapacityError(err), "core must replace the claim instead of leaving it unlaunched")
 	require.Nil(t, instance)
 	require.Zero(t, inserts, "no VM may be inserted while a same-name VM belongs to another NodeClaim")
+}
+
+// TestAdoptedNumericIDKeepsTheRecordedIncarnation guards the retried launch: core
+// overwrites the recorded ID with the one Create returns, so an adopted VM must be
+// the recorded one.
+func TestAdoptedNumericIDKeepsTheRecordedIncarnation(t *testing.T) {
+	t.Parallel()
+
+	owned := func(id uint64) *compute.Instance {
+		return &compute.Instance{Name: "karpenter-claim", Id: id, Labels: map[string]string{ownershipLabelKey: testClaimUID}}
+	}
+	recorded := func(value string) *karpv1.NodeClaim {
+		claim := createClaim("claim")
+		if value != "" {
+			claim.Annotations = map[string]string{v1alpha1.AnnotationInstanceNumericID: value}
+		}
+		return claim
+	}
+
+	id, err := adoptedNumericID(owned(999), recorded("999"))
+	require.NoError(t, err)
+	require.Equal(t, uint64(999), id)
+
+	id, err = adoptedNumericID(owned(999), recorded(""))
+	require.NoError(t, err, "nothing recorded yet")
+	require.Equal(t, uint64(999), id)
+
+	_, err = adoptedNumericID(owned(5678), recorded("999"))
+	require.ErrorIs(t, err, ErrInstanceOwnershipConflict, "a same-named VM must not replace the recorded incarnation")
+
+	_, err = adoptedNumericID(owned(999), recorded("not-a-number"))
+	require.ErrorIs(t, err, ErrInstanceOwnershipConflict)
+
+	id, err = adoptedNumericID(&compute.Instance{Name: "karpenter-claim", Id: 5678}, recorded("999"))
+	require.NoError(t, err, "an unlabelled VM is handled by the launch check, not here")
+	require.Zero(t, id)
+}
+
+// TestCreateIgnoresAStaleRecordedIDForANewVM guards the other side: a claim that
+// arrives with an ID annotation (NodePool template, restored manifest) but has no
+// VM still launches, because the ID of a VM this call inserted comes from the
+// insert operation and core overwrites the annotation.
+func TestCreateIgnoresAStaleRecordedIDForANewVM(t *testing.T) {
+	t.Parallel()
+
+	claim := createClaim("fresh")
+	claim.Annotations = map[string]string{v1alpha1.AnnotationInstanceNumericID: "424242"}
+	instance, err := launchDouble{terminalTargetID: "1002"}.provider(t).Create(context.Background(), imagesReadyNodeClass(), claim, createInstanceTypes())
+	require.NoError(t, err)
+	require.Equal(t, uint64(1002), instance.NumericID)
+}
+
+// TestCreateStopsWhenAnAdoptedInstanceIsNotTheRecordedOne covers the retried launch
+// against a same-named VM with the claim's label but another ID.
+func TestCreateStopsWhenAnAdoptedInstanceIsNotTheRecordedOne(t *testing.T) {
+	t.Parallel()
+
+	inserts := 0
+	p := newFakeComputeProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/aggregated/instances"):
+			writeJSON(w, &compute.InstanceAggregatedList{Items: map[string]compute.InstancesScopedList{
+				"zones/us-central1-a": {Instances: []*compute.Instance{{
+					Name:   "karpenter-replaced",
+					Id:     5678,
+					Zone:   "zones/us-central1-a",
+					Labels: map[string]string{ownershipLabelKey: testClaimUID},
+				}}},
+			}})
+		case r.Method == http.MethodPost:
+			inserts++
+			writeJSON(w, map[string]any{"name": "op-1", "status": "DONE", "targetId": "1001"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	useFakeCreateDependencies(p, "us-central1-a")
+
+	claim := createClaim("replaced")
+	claim.Annotations = map[string]string{v1alpha1.AnnotationInstanceNumericID: "1234"}
+	instance, err := p.Create(context.Background(), imagesReadyNodeClass(), claim, createInstanceTypes())
+	require.ErrorIs(t, err, ErrInstanceOwnershipConflict)
+	require.True(t, cloudprovider.IsInsufficientCapacityError(err), "core must replace the claim instead of leaving it unlaunched")
+	require.Nil(t, instance)
+	require.Zero(t, inserts, "no VM may be inserted while a same-name VM exists")
 }

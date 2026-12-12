@@ -509,7 +509,7 @@ func (p *DefaultProvider) Adopt(ctx context.Context, nodeClaim *karpv1.NodeClaim
 	}
 	numericID, err := ownedNumericID(existing, nodeClaim)
 	if err != nil {
-		return nil, err
+		return nil, cloudprovider.NewInsufficientCapacityError(err)
 	}
 	return p.adoptExistingInstance(ctx, existing, numericID, resolveCapacityType(existing.Scheduling)), nil
 }

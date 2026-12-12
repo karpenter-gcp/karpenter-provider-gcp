@@ -21,11 +21,11 @@ spec:
 
 Each term in `imageSelectorTerms` must use exactly one of three selection modes:
 
-| Mode              | Fields               | Behavior                                                                                        |
-|-------------------|----------------------|-------------------------------------------------------------------------------------------------|
-| Channel reference | `family` + `channel` | Resolves to the GKE build promoted for that channel. Nodes drift when GKE promotes a new build. |
-| Version pin       | `family` + `version` | Fixed image. Nodes never drift from image changes.                                              |
-| Raw image ID      | `id`                 | Explicit GCE image URL. Nodes never drift from image changes.                                   |
+| Mode              | Fields               | Behavior                                                                                                              |
+|-------------------|----------------------|-----------------------------------------------------------------------------------------------------------------------|
+| Channel reference | `family` + `channel` | Resolves to the channel's GKE build, never newer than the control plane. Nodes drift when the resolved build changes. |
+| Version pin       | `family` + `version` | Fixed image. Nodes never drift from image changes.                                                                    |
+| Raw image ID      | `id`                 | Explicit GCE image URL. Nodes never drift from image changes.                                                         |
 
 Images must be `READY` before use. Family discovery excludes `DEPRECATED`, `OBSOLETE`, and `DELETED` images; raw `id` selectors check status but not deprecation.
 
@@ -39,7 +39,15 @@ imageSelectorTerms:
     channel: stable
 ```
 
-When GKE promotes a new build for the channel, Karpenter marks existing nodes as drifted and replaces them according to your disruption budgets.
+GKE never runs nodes ahead of the control plane. Karpenter resolves the channel to a build that isn't newer than the control-plane version:
+
+- If the channel's default build is for the cluster's minor version and isn't newer than the control plane, Karpenter uses it.
+- Otherwise, Karpenter uses the newest build the channel lists for the cluster's minor version that isn't newer than the control plane.
+- If the channel lists no such build, Karpenter uses the control plane's own GKE version.
+
+Karpenter compares builds by Kubernetes patch version, then by GKE build number (`-gke.N`).
+
+When the resolved build changes, Karpenter marks existing nodes as drifted and replaces them according to your disruption budgets. The resolved build changes when GKE promotes a new build for the channel or upgrades the control plane. A promoted build that is newer than your control plane reaches nodes only after the control plane is upgraded to it.
 
 Available channels:
 
@@ -201,7 +209,7 @@ spec:
 
 ## Drift and disruption
 
-When using `channel:` terms, nodes are marked as drifted when GKE promotes a new build for the channel. Karpenter replaces drifted nodes according to your NodePool's disruption budgets.
+When using `channel:` terms, nodes are marked as drifted when the channel build Karpenter resolves changes. That build is never newer than the control plane, as [Channel reference (live)](#channel-reference-live) describes. Karpenter replaces drifted nodes according to your NodePool's disruption budgets.
 
 Image drift requires ready resolution and a replacement compatible with the node's actual architecture/GPU variant. An amd64 update alone does not drift arm64 or GPU nodes. This guard does not suppress configuration drift.
 

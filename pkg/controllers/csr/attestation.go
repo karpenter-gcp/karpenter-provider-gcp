@@ -41,7 +41,6 @@ const (
 	vmIdentityBlock           = "VM IDENTITY"
 	attestationDataBlock      = "ATTESTATION DATA"
 	attestationSignatureBlock = "ATTESTATION SIGNATURE"
-	attestationCertBlock      = "ATTESTATION CERTIFICATE"
 )
 
 // vmIdentity is the untrusted VM IDENTITY payload of an attestation envelope.
@@ -65,10 +64,11 @@ type attestationProof struct {
 }
 
 // parseAttestationEnvelope parses the complete attestation envelope. The
-// envelope must contain the four required blocks of a GKE TPM proof, each once,
-// with no unsupported block types, headers or trailing data. The producer may
-// also append an ATTESTATION CERTIFICATE, which is ignored: the authoritative
-// attestation key always comes from Compute, as in the pinned upstream verifier.
+// envelope must contain the four required blocks of a GKE TPM proof, each
+// non-empty, with no block type twice and only whitespace after the last block.
+// Blocks of any other type and PEM headers are ignored. That covers the
+// ATTESTATION CERTIFICATE the producer may append: the authoritative attestation
+// key always comes from Compute, as in the pinned upstream verifier.
 // The embedded CSR must be the CSR that was already parsed from the request.
 func parseAttestationEnvelope(request []byte, csr *x509.CertificateRequest) (attestationProof, error) {
 	blocks, err := parseAttestationBlocks(request)

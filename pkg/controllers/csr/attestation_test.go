@@ -317,10 +317,12 @@ func TestVerifyAttestationProof(t *testing.T) {
 
 	for _, tt := range []struct {
 		name    string
+		wantErr string // substring of the error of the check that must reject the proof
 		request func(t *testing.T) ([]byte, *rsa.PublicKey)
 	}{
 		{
-			name: "requested key differs from the certified key",
+			name:    "requested key differs from the certified key",
+			wantErr: "does not match the CSR public key",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 				require.NoError(t, err)
@@ -330,7 +332,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "attestation signature from another key",
+			name:    "attestation signature from another key",
+			wantErr: "verifying TPM certification signature",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				other, err := rsa.GenerateKey(rand.Reader, 2048)
 				require.NoError(t, err)
@@ -338,7 +341,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "tampered attestation signature",
+			name:    "tampered attestation signature",
+			wantErr: "verifying TPM certification signature",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				blocks := fixture.blocks(t)
 				sig := append([]byte{}, fixture.sig...)
@@ -348,7 +352,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "tampered attestation data",
+			name:    "tampered attestation data",
+			wantErr: "verifying TPM certification signature",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				blocks := fixture.blocks(t)
 				data := append([]byte{}, fixture.data...)
@@ -358,7 +363,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "non-canonical attestation data with trailing bytes",
+			name:    "non-canonical attestation data with trailing bytes",
+			wantErr: "not canonical",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				data := append(append([]byte{}, fixture.data...), 0x00)
 				blocks := fixture.blocks(t)
@@ -368,11 +374,13 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "attestation data is not a certify structure",
+			name:    "attestation data is not a certify structure",
+			wantErr: "not a certify structure",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
-				// Re-tag the certify structure as a quote; the signature still verifies.
+				// Re-tag the certify structure as a creation structure. Both are two sized
+				// buffers, so the data still decodes and only the type check can reject it.
 				data := append([]byte{}, fixture.data...)
-				data[5] = byte(uint16(tpm2.TPMSTAttestQuote) & 0xff)
+				data[5] = byte(uint16(tpm2.TPMSTAttestCreation) & 0xff)
 				blocks := fixture.blocks(t)
 				blocks[2] = pemBlock{Type: attestationDataBlock, Bytes: data}
 				blocks[3] = pemBlock{Type: attestationSignatureBlock, Bytes: signAttestation(t, fixture.ak, data)}
@@ -380,7 +388,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "attestation data without the TPM_GENERATED magic",
+			name:    "attestation data without the TPM_GENERATED magic",
+			wantErr: "TPM_GENERATED value should be",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				// Only the magic differs; the AK signature still verifies, so only the
 				// explicit magic check can reject it.
@@ -393,7 +402,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "malformed attestation data",
+			name:    "malformed attestation data",
+			wantErr: "parsing TPM certification data",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				data := []byte{0xff, 0x54, 0x43}
 				blocks := fixture.blocks(t)
@@ -403,7 +413,8 @@ func TestVerifyAttestationProof(t *testing.T) {
 			},
 		},
 		{
-			name: "CSR key algorithm that cannot be certified",
+			name:    "CSR key algorithm that cannot be certified",
+			wantErr: "converting the CSR public key",
 			request: func(t *testing.T) ([]byte, *rsa.PublicKey) {
 				rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 				require.NoError(t, err)
@@ -425,7 +436,7 @@ func TestVerifyAttestationProof(t *testing.T) {
 			proof, err := parseAttestationEnvelope(request, csr)
 			require.NoError(t, err)
 			err = verifyAttestationProof(proof, csr, attestationKey)
-			require.Error(t, err)
+			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }

@@ -28,9 +28,13 @@ package csr
 // forms.
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"strings"
 	"testing"
@@ -39,10 +43,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// newFuzzAttestationFixture returns a fixture whose CSR and certify structure are
+// identical in every process. `go test -fuzz` runs the target setup in each worker,
+// and a random CSR would make every seed and cached corpus input fail the embedded
+// CSR check in all but the worker that produced it. The CSR key is fixed, and
+// ecdsa.PrivateKey.Sign is deterministic when the CSR is created with a nil rand.
+// The attestation key can stay random.
+func newFuzzAttestationFixture(f *testing.F) *attestationFixture {
+	f.Helper()
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), bytes.Repeat([]byte{1}, 32))
+	require.NoError(f, err)
+	der, err := x509.CreateCertificateRequest(nil, &x509.CertificateRequest{}, key)
+	require.NoError(f, err)
+	ak, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(f, err)
+	data, sig := certifyKey(f, key, ak)
+	return &attestationFixture{vm: attestationVM, key: key, ak: ak, der: der, data: data, sig: sig}
+}
+
 // FuzzVerifyAttestationProof checks that no evidence other than the genuine pair
 // verifies and that arbitrary evidence never panics.
 func FuzzVerifyAttestationProof(f *testing.F) {
-	fixture := newAttestationFixture(f)
+	fixture := newFuzzAttestationFixture(f)
 	csr := fixture.csrRequest(f)
 	f.Add(fixture.data, fixture.sig)
 	f.Add(fixture.data, fixture.sig[:len(fixture.sig)-1])
@@ -59,10 +81,75 @@ func FuzzVerifyAttestationProof(f *testing.F) {
 	})
 }
 
+// FuzzVerifyAttestationProofSigned checks that fuzzed TPM data, signed by the
+// attestation key, is only accepted when it is a canonical TPM_GENERATED certify
+// structure whose Name is the CSR key's. Mutated bytes cannot be re-signed in
+// FuzzVerifyAttestationProof, so there they stop at the signature check; here the
+// target signs the input itself and reaches the TPM structure checks.
+func FuzzVerifyAttestationProofSigned(f *testing.F) {
+	fixture := newFuzzAttestationFixture(f)
+	csr := fixture.csrRequest(f)
+	wantName, ok := certifiedName(fixture.data)
+	require.True(f, ok)
+	f.Add(fixture.data)
+	f.Add(fixture.data[:len(fixture.data)-1])
+	f.Add(append(append([]byte{}, fixture.data...), 0))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		proof := fixture.proof(data, signAttestation(t, fixture.ak, data))
+		if err := verifyAttestationProof(proof, csr, &fixture.ak.PublicKey); err != nil {
+			return
+		}
+		// Independently of tpm2.Unmarshal: check the magic, the certify type, the
+		// Name and that nothing trails the structure.
+		require.GreaterOrEqual(t, len(data), 6)
+		require.Equal(t, uint32(tpm2.TPMGeneratedValue), binary.BigEndian.Uint32(data))
+		require.Equal(t, uint16(tpm2.TPMSTAttestCertify), binary.BigEndian.Uint16(data[4:]))
+		name, ok := certifiedName(data)
+		require.True(t, ok, "accepted data must be a complete certify structure without trailing bytes")
+		require.Equal(t, wantName, name)
+	})
+}
+
+// certifiedName reads the certified object's Name out of a TPMS_ATTEST certify
+// structure by hand, following the TPM 2.0 layout. It reports false when the
+// structure is truncated or has trailing bytes.
+func certifiedName(data []byte) ([]byte, bool) {
+	offset := 6 // magic and type
+	sized := func() ([]byte, bool) {
+		if len(data) < offset+2 {
+			return nil, false
+		}
+		size := int(binary.BigEndian.Uint16(data[offset:]))
+		offset += 2
+		if len(data) < offset+size {
+			return nil, false
+		}
+		value := data[offset : offset+size]
+		offset += size
+		return value, true
+	}
+	// Qualified signer and extra data.
+	for range 2 {
+		if _, ok := sized(); !ok {
+			return nil, false
+		}
+	}
+	offset += 17 + 8 // clock info and firmware version
+	name, ok := sized()
+	if !ok {
+		return nil, false
+	}
+	if _, ok := sized(); !ok { // qualified name
+		return nil, false
+	}
+	return name, offset == len(data)
+}
+
 // FuzzParseAttestationEnvelope checks that arbitrary requests never panic and
 // that an accepted envelope yields complete evidence and no partial result on error.
 func FuzzParseAttestationEnvelope(f *testing.F) {
-	fixture := newAttestationFixture(f)
+	fixture := newFuzzAttestationFixture(f)
 	csr := fixture.csrRequest(f)
 	valid := encodePEMBlocks(fixture.blocks(f))
 	f.Add(valid)

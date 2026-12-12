@@ -611,10 +611,11 @@ const gpuTaintValue = "nvidia.com/gpu=present:NoSchedule"
 
 func TestSetupInstanceMetadata_RebuildsLabelsAndTaintsFromTarget(t *testing.T) {
 	p := &DefaultProvider{}
-	// Source template with bootstrap pool labels (dropped) and readiness gates (inherited).
+	// Source template with bootstrap pool labels (dropped) and GKE bootstrap labels (inherited).
 	const srcLabels = "cloud.google.com/gke-nodepool=bootstrap,workload=karpenter,max-pods-per-node=110," +
 		"node.kubernetes.io/masq-agent-ds-ready=true,cloud.google.com/gke-netd-ready=true," +
-		"addon.gke.io/node-local-dns-ds-ready=true,iam.gke.io/gke-metadata-server-enabled=true"
+		"addon.gke.io/node-local-dns-ds-ready=true,iam.gke.io/gke-metadata-server-enabled=true," +
+		"cloud.google.com/gke-gcfs=true,cloud.google.com/gke-image-streaming=true"
 	meta := &compute.Metadata{Items: []*compute.MetadataItems{
 		{Key: "kube-labels", Value: ptr.To(srcLabels)},
 		{Key: "kube-env", Value: ptr.To(requiredSourceKubeEnv + "KUBELET_ARGS: --v=2 --max-pods=110 --node-labels=" + srcLabels + " --register-with-taints=dedicated=karpenter:NoSchedule\n")},
@@ -658,10 +659,14 @@ func TestSetupInstanceMetadata_RebuildsLabelsAndTaintsFromTarget(t *testing.T) {
 	require.Contains(t, kubeLabels, v1alpha1.LabelGKEReadinessNetdReady+"=true")
 	require.Contains(t, kubeLabels, v1alpha1.LabelGKEReadinessNodeLocalDNSReady+"=true")
 	require.Contains(t, kubeLabels, v1alpha1.LabelGKEReadinessMetadataServerEnabled+"=true")
+	require.Contains(t, kubeLabels, v1alpha1.LabelGKEGCFS+"=true")
+	require.Contains(t, kubeLabels, v1alpha1.LabelGKEImageStreaming+"=true")
 	require.Contains(t, kubeEnv, v1alpha1.LabelGKEReadinessMasqAgentReady+"=true")
 	require.Contains(t, kubeEnv, v1alpha1.LabelGKEReadinessNetdReady+"=true")
 	require.Contains(t, kubeEnv, v1alpha1.LabelGKEReadinessNodeLocalDNSReady+"=true")
 	require.Contains(t, kubeEnv, v1alpha1.LabelGKEReadinessMetadataServerEnabled+"=true")
+	require.Contains(t, kubeEnv, v1alpha1.LabelGKEGCFS+"=true")
+	require.Contains(t, kubeEnv, v1alpha1.LabelGKEImageStreaming+"=true")
 	require.NotContains(t, kubeLabels, v1alpha1.LabelGKEReadinessKubeProxyReady)
 	require.NotContains(t, kubeEnv, v1alpha1.LabelGKEReadinessKubeProxyReady)
 	require.Contains(t, kubeLabels, karpv1.NodeRegisteredLabelKey+"=true")

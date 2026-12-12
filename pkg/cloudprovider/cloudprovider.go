@@ -158,13 +158,7 @@ func checkLaunchableIncarnation(nodeClaim *karpv1.NodeClaim, inst *instance.Inst
 			"InstanceIncarnationUnknown",
 			"Existing instance has no recorded VM incarnation; delete or replace the NodeClaim to launch a new VM")
 	}
-	recorded := nodeClaim.Annotations[v1alpha1.AnnotationInstanceNumericID]
-	if recorded == "" || recorded == strconv.FormatUint(inst.NumericID, 10) {
-		return nil
-	}
-	return cloudprovider.NewCreateError(
-		fmt.Errorf("instance %s has numeric ID %d but NodeClaim %s recorded %s", inst.Name, inst.NumericID, nodeClaim.Name, recorded),
-		"InstanceIncarnationMismatch", "The instance for this NodeClaim is a different VM incarnation")
+	return nil
 }
 
 func (c *CloudProvider) applyAdoptedNodeOverlay(ctx context.Context, nodeClaim *karpv1.NodeClaim, instanceType *cloudprovider.InstanceType, adopted bool) (*cloudprovider.InstanceType, error) {

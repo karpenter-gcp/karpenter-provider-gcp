@@ -710,7 +710,7 @@ func (p *DefaultProvider) getOrCreateInstance(ctx context.Context, nodeClaim *ka
 		}
 		if exists {
 			if _, err := ownedNumericID(existing, nodeClaim); err != nil {
-				return nil, "", false, err
+				return nil, "", false, cloudprovider.NewInsufficientCapacityError(err)
 			}
 			if candidate != zone {
 				log.FromContext(ctx).Info("adopting instance from an earlier attempt instead of creating a duplicate in another zone",

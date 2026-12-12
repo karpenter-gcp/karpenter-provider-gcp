@@ -153,10 +153,15 @@ func (c *CloudProvider) recordNodeLabels(nc *karpv1.NodeClaim, inst *instance.In
 // annotations over the existing NodeClaim, so both checks have to fail the create.
 func checkLaunchableIncarnation(nodeClaim *karpv1.NodeClaim, inst *instance.Instance) error {
 	if inst.NumericID == 0 {
+		// Avoid blocking dynamic provisioning until the launch timeout.
+		if inst.Labels[utils.SanitizeGCELabelValue(utils.LabelNodeClaimUIDKey)] == "" {
+			return cloudprovider.NewInsufficientCapacityError(fmt.Errorf(
+				"InstanceIncarnationUnknown: instance %q has no NodeClaim UID label", inst.Name))
+		}
 		return cloudprovider.NewCreateError(
 			fmt.Errorf("instance %s has no trusted numeric instance ID for NodeClaim %s", inst.Name, nodeClaim.Name),
 			"InstanceIncarnationUnknown",
-			"Existing instance has no recorded VM incarnation; delete or replace the NodeClaim to launch a new VM")
+			"Waiting for the numeric ID of the instance owned by this NodeClaim")
 	}
 	return nil
 }

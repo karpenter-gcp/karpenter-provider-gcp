@@ -427,24 +427,29 @@ func TestInstanceToNodeClaim_RecordsNumericInstanceID(t *testing.T) {
 func TestCheckLaunchableIncarnation(t *testing.T) {
 	t.Parallel()
 
-	claim := &karpv1.NodeClaim{ObjectMeta: metav1.ObjectMeta{
-		Name:        "test-node",
-		Annotations: map[string]string{v1alpha1.AnnotationInstanceNumericID: "1234"},
-	}}
+	ownerLabels := map[string]string{utils.SanitizeGCELabelValue(utils.LabelNodeClaimUIDKey): "claim-uid"}
+	claim := &karpv1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
 
 	require.NoError(t, checkLaunchableIncarnation(claim, &instance.Instance{Name: "karpenter-test-node", NumericID: 1234}))
 
-	// A legacy VM adopted by name has no incarnation, so the claim must not launch.
-	err := checkLaunchableIncarnation(claim, &instance.Instance{Name: "karpenter-test-node"})
-	var unknownErr *karpcloudprovider.CreateError
-	require.ErrorAs(t, err, &unknownErr)
-	require.Equal(t, "InstanceIncarnationUnknown", unknownErr.ConditionReason)
+	// Core overwrites a recorded annotation with the returned one, so a stale value must not fail the launch.
+	stale := &karpv1.NodeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name:        "test-node",
+		Annotations: map[string]string{v1alpha1.AnnotationInstanceNumericID: "9999"},
+	}}
+	require.NoError(t, checkLaunchableIncarnation(stale, &instance.Instance{Name: "karpenter-test-node", NumericID: 1234}))
 
-	err = checkLaunchableIncarnation(claim, &instance.Instance{Name: "karpenter-test-node", NumericID: 5678})
-	require.Error(t, err, "a same-named replacement VM must not take over the claim's recorded identity")
+	// A legacy VM adopted by name has no ownership label, so the claim is replaced
+	// at once rather than left unlaunched, which would block provisioning.
+	err := checkLaunchableIncarnation(claim, &instance.Instance{Name: "karpenter-test-node"})
+	require.True(t, karpcloudprovider.IsInsufficientCapacityError(err))
+	require.Contains(t, err.Error(), "InstanceIncarnationUnknown")
+
+	// An owned VM whose ID is not known yet is retried.
+	err = checkLaunchableIncarnation(claim, &instance.Instance{Name: "karpenter-test-node", Labels: ownerLabels})
 	var createErr *karpcloudprovider.CreateError
 	require.ErrorAs(t, err, &createErr)
-	require.Equal(t, "InstanceIncarnationMismatch", createErr.ConditionReason)
+	require.Equal(t, "InstanceIncarnationUnknown", createErr.ConditionReason)
 }
 
 // TestLegacyInstanceStillServedForCleanup distinguishes the launch refusal above
@@ -484,8 +489,6 @@ func TestCreateRefusesLegacyAdoptedInstanceWithoutIncarnation(t *testing.T) {
 	}
 	got, err := provider.Create(karpopts.ToContext(context.Background(), &karpopts.Options{}), claim)
 	require.Nil(t, got, "a legacy VM without a trusted incarnation must not be returned as a launched NodeClaim")
-	var createErr *karpcloudprovider.CreateError
-	require.ErrorAs(t, err, &createErr)
-	require.Equal(t, "InstanceIncarnationUnknown", createErr.ConditionReason)
-	require.Contains(t, createErr.ConditionMessage, "replace the NodeClaim", "the error must tell the operator how to proceed")
+	require.True(t, karpcloudprovider.IsInsufficientCapacityError(err), "core must replace the claim instead of waiting out the launch timeout")
+	require.Contains(t, err.Error(), "InstanceIncarnationUnknown")
 }

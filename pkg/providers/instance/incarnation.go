@@ -17,7 +17,6 @@ limitations under the License.
 package instance
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -46,23 +45,4 @@ func ownedNumericID(instance *compute.Instance, nodeClaim *karpv1.NodeClaim) (ui
 		return instance.Id, nil
 	}
 	return 0, fmt.Errorf("%w: instance %q belongs to NodeClaim UID %q, not %q", ErrInstanceOwnershipConflict, instance.Name, uid, nodeClaim.UID)
-}
-
-// readCreatedInstanceID reads the numeric instance ID of a VM whose insert
-// operations did not report one. The fetched VM must carry this NodeClaim's
-// ownership label, because a same-named replacement must never supply the
-// incarnation that later checks rely on.
-func (p *DefaultProvider) readCreatedInstanceID(ctx context.Context, nodeClaim *karpv1.NodeClaim, zone, name string) (uint64, error) {
-	created, err := p.computeService.Instances.Get(p.projectID, zone, name).Context(ctx).Do()
-	if err != nil {
-		return 0, fmt.Errorf("reading the created instance: %w", err)
-	}
-	id, err := ownedNumericID(created, nodeClaim)
-	if err != nil {
-		return 0, fmt.Errorf("reading the created instance: %w", err)
-	}
-	if id == 0 {
-		return 0, fmt.Errorf("created instance %q has no numeric instance ID owned by NodeClaim %q", name, nodeClaim.Name)
-	}
-	return id, nil
 }

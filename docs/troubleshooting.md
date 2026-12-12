@@ -396,27 +396,20 @@ Raise `sizeGiB` of the boot disk (`spec.disks[]` with `boot: true`) in the GCENo
 
 ---
 
-## NodeClaim launch fails with `InstanceIncarnationUnknown`
+## NodeClaim is replaced at launch with `InstanceIncarnationUnknown`
 
-If the `NodeClaim` `Launched` condition reports the reason `InstanceIncarnationUnknown`, a VM named `karpenter-<nodeclaim-name>` already exists, but Karpenter cannot confirm that it launched this VM for the NodeClaim. Karpenter labels each VM it launches with the NodeClaim UID in the GCE label `karpenter-k8s-gcp-nodeclaim-uid`, and a VM launched by an earlier release has no such label. This happens when a launch that started before an upgrade is retried after it.
+If a `NodeClaim` is deleted right after its creation and its Warning event `InsufficientCapacityError` says `InstanceIncarnationUnknown: instance "karpenter-<nodeclaim-name>" has no NodeClaim UID label`, a VM with that name already existed, but Karpenter cannot confirm that it launched that VM for the NodeClaim. Karpenter labels each VM it launches with the NodeClaim UID in the GCE label `karpenter-k8s-gcp-nodeclaim-uid`, and a VM launched by an earlier release has no such label. This happens when a launch that started before an upgrade is retried after it.
 
-If the existing VM carries the UID of a different NodeClaim, the launch fails with `instance is owned by another NodeClaim` instead. Karpenter does not launch a second VM with the same name.
+If the existing VM carries the UID of a different NodeClaim, the event instead says `instance is owned by another NodeClaim`. Karpenter does not launch a second VM with the same name.
 
-No action is normally needed. Core Karpenter deletes a NodeClaim that has not launched after five minutes, garbage-collects the leftover VM, and launches the replacement claim's VM. To let the same NodeClaim launch sooner, delete the VM:
+In both cases, no action is needed. Karpenter deletes the NodeClaim at once so that provisioning for other NodePools is not blocked, garbage-collects the leftover VM, and launches the replacement NodeClaim's VM. The disruption metric counts these deletions as insufficient capacity, and the pods nominated for the claim get the same Warning event.
 
-1. Find the zone of the VM:
+If the VM is still there more than five minutes after the NodeClaim was deleted, find its zone and delete it:
 
-   ```sh
-   gcloud compute instances list --filter="name=karpenter-<nodeclaim-name>" --format="table(name,zone.basename(),labels)"
-   ```
-
-2. Delete the VM:
-
-   ```sh
-   gcloud compute instances delete karpenter-<nodeclaim-name> --zone <zone>
-   ```
-
-Karpenter retries the launch and creates a new, labeled VM for the NodeClaim.
+```sh
+gcloud compute instances list --filter="name=karpenter-<nodeclaim-name>" --format="table(name,zone.basename(),labels)"
+gcloud compute instances delete karpenter-<nodeclaim-name> --zone <zone>
+```
 
 ---
 

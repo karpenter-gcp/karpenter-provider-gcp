@@ -145,12 +145,13 @@ func (c *CloudProvider) recordNodeLabels(nc *karpv1.NodeClaim, inst *instance.In
 	nc.Annotations = lo.Assign(nc.Annotations, map[string]string{v1alpha1.AnnotationNodeLabels: metadata.Labels(labels).String()})
 }
 
-// checkLaunchableIncarnation refuses to return a NodeClaim for a VM that cannot be
-// bound to a trusted incarnation. Get, List and Adopt still surface VMs launched
-// before the ownership label existed so they can be cleaned up and keep renewing,
-// but a claim must not be marked launched while its incarnation is unknown and a
-// recorded incarnation must never be replaced. The core launch path merges returned
-// annotations over the existing NodeClaim, so both checks have to fail the create.
+// checkLaunchableIncarnation refuses to return a NodeClaim for a VM whose numeric
+// ID is unknown. Get, List and Adopt still surface VMs launched before the
+// ownership label existed so they can be cleaned up and keep renewing, but a claim
+// must not be marked launched without an incarnation to record. An unlabelled VM
+// replaces the claim at once: a claim left without a provider ID blocks
+// provisioning for every NodePool until core's launch timeout. Core overwrites a
+// recorded annotation with the returned one, so a stale value needs no check here.
 func checkLaunchableIncarnation(nodeClaim *karpv1.NodeClaim, inst *instance.Instance) error {
 	if inst.NumericID == 0 {
 		// Avoid blocking dynamic provisioning until the launch timeout.

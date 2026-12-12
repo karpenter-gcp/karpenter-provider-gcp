@@ -736,7 +736,7 @@ func (p *DefaultProvider) createInstanceWithPodRanges(ctx context.Context, nodeC
 			return nil, "", false, fmt.Errorf("building instance %s: %w", instanceName, err)
 		}
 
-		result, err := p.insertInstance(ctx, nodeClaim, zone, rangeName, instance)
+		result, err := p.insertInstance(ctx, zone, rangeName, instance)
 		if err == nil {
 			// insertInstance only succeeds with the created VM's numeric instance ID,
 			// so a launched claim can always be bound to its incarnation.
@@ -781,7 +781,7 @@ type instanceInsertResult struct {
 	targetID uint64
 }
 
-func (p *DefaultProvider) insertInstance(ctx context.Context, nodeClaim *karpv1.NodeClaim, zone, rangeName string, instance *compute.Instance) (instanceInsertResult, error) {
+func (p *DefaultProvider) insertInstance(ctx context.Context, zone, rangeName string, instance *compute.Instance) (instanceInsertResult, error) {
 	result := instanceInsertResult{failureMessage: "failed to create instance"}
 	op, err := p.computeService.Instances.Insert(p.projectID, zone, instance).Context(ctx).Do()
 	if err != nil {

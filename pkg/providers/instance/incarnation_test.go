@@ -97,18 +97,16 @@ func TestSetupInstanceLabelsStampsTheNodeClaimUID(t *testing.T) {
 	require.Equal(t, testClaimUID, inst.Labels[ownershipLabelKey])
 }
 
-// launchDouble serves one Create launch: the Instances.Insert call, the polled zone
-// operation and a later same-name read. The VM does not exist until it is inserted.
+// launchDouble serves one Create launch: the Instances.Insert call and the polled
+// zone operation.
 type launchDouble struct {
-	insertTargetID   string            // targetId on the insert response; "" omits it
-	terminalTargetID string            // targetId on the completed operation; "" omits it
-	laterRead        *compute.Instance // answer to a same-name read after the insert; nil is 404
+	insertTargetID   string // targetId on the insert response; "" omits it
+	terminalTargetID string // targetId on the completed operation; "" omits it
 }
 
 func (d launchDouble) provider(t *testing.T) *DefaultProvider {
 	t.Helper()
 	var mu sync.Mutex
-	inserted := false
 	operation := func(targetID string) map[string]any {
 		op := map[string]any{"name": "op-1", "status": "DONE"}
 		if targetID != "" {
@@ -126,14 +124,11 @@ func (d launchDouble) provider(t *testing.T) *DefaultProvider {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			inserted = true
 			writeJSON(w, operation(d.insertTargetID))
 		case strings.Contains(r.URL.Path, "/operations/"):
 			writeJSON(w, operation(d.terminalTargetID))
 		case strings.HasSuffix(r.URL.Path, "/aggregated/instances"):
 			writeJSON(w, map[string]any{})
-		case inserted && d.laterRead != nil && strings.Contains(r.URL.Path, "/instances/"):
-			writeJSON(w, d.laterRead)
 		default:
 			http.NotFound(w, r)
 		}
@@ -143,8 +138,8 @@ func (d launchDouble) provider(t *testing.T) *DefaultProvider {
 }
 
 // TestCreateRecordsTheLaunchedIncarnation covers where Create takes the incarnation
-// from, in order of trust, and that it fails rather than launch a claim whose VM
-// incarnation it cannot vouch for.
+// from, and that it fails rather than launch a claim whose VM incarnation the
+// completed insert operation did not report.
 func TestCreateRecordsTheLaunchedIncarnation(t *testing.T) {
 	t.Parallel()
 
@@ -153,22 +148,10 @@ func TestCreateRecordsTheLaunchedIncarnation(t *testing.T) {
 		double launchDouble
 		wantID uint64 // 0: Create must fail
 	}{
-		{
-			name:   "completed operation wins over the insert response and a later read",
-			double: launchDouble{insertTargetID: "1001", terminalTargetID: "1002", laterRead: &compute.Instance{Id: 2002, Labels: map[string]string{ownershipLabelKey: testClaimUID}}},
-			wantID: 1002,
-		},
-		{name: "insert response when the completed operation omits it", double: launchDouble{insertTargetID: "1001"}, wantID: 1001},
-		{
-			name:   "read of the VM when neither operation reports an ID",
-			double: launchDouble{laterRead: &compute.Instance{Id: 2002, Labels: map[string]string{ownershipLabelKey: testClaimUID}}},
-			wantID: 2002,
-		},
-		{
-			name:   "a same-named VM without the claim's UID is not trusted",
-			double: launchDouble{laterRead: &compute.Instance{Id: 2002}},
-		},
-		{name: "no ID and no readable VM", double: launchDouble{}},
+		{name: "completed operation reports the ID", double: launchDouble{terminalTargetID: "1002"}, wantID: 1002},
+		{name: "completed operation wins over the insert response", double: launchDouble{insertTargetID: "1001", terminalTargetID: "1002"}, wantID: 1002},
+		{name: "insert response alone is not trusted", double: launchDouble{insertTargetID: "1001"}},
+		{name: "no ID reported", double: launchDouble{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,6 +198,40 @@ func TestCreateStopsWhenARegionalInstanceBelongsToAnotherClaim(t *testing.T) {
 
 	instance, err := p.Create(context.Background(), imagesReadyNodeClass(), createClaim("conflict"), createInstanceTypes())
 	require.ErrorIs(t, err, ErrInstanceOwnershipConflict, "the conflict must stay distinguishable from transient discovery errors")
+	require.True(t, cloudprovider.IsInsufficientCapacityError(err), "core must replace the claim instead of leaving it unlaunched")
+	require.Nil(t, instance)
+	require.Zero(t, inserts, "no VM may be inserted while a same-name VM belongs to another NodeClaim")
+}
+
+// TestCreateStopsWhenAZonalInstanceBelongsToAnotherClaim covers the zonal lookup
+// that runs when the region-wide lookup did not see the VM, for example because
+// the aggregated list is eventually consistent.
+func TestCreateStopsWhenAZonalInstanceBelongsToAnotherClaim(t *testing.T) {
+	t.Parallel()
+
+	inserts := 0
+	p := newFakeComputeProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/aggregated/instances"):
+			writeJSON(w, map[string]any{})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/instances/karpenter-conflict"):
+			writeJSON(w, &compute.Instance{
+				Name:   "karpenter-conflict",
+				Id:     999,
+				Labels: map[string]string{ownershipLabelKey: "another-claim-uid"},
+			})
+		case r.Method == http.MethodPost:
+			inserts++
+			writeJSON(w, map[string]any{"name": "op-1", "status": "DONE", "targetId": "1001"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	useFakeCreateDependencies(p, "us-central1-a")
+
+	instance, err := p.Create(context.Background(), imagesReadyNodeClass(), createClaim("conflict"), createInstanceTypes())
+	require.ErrorIs(t, err, ErrInstanceOwnershipConflict)
+	require.True(t, cloudprovider.IsInsufficientCapacityError(err), "core must replace the claim instead of leaving it unlaunched")
 	require.Nil(t, instance)
 	require.Zero(t, inserts, "no VM may be inserted while a same-name VM belongs to another NodeClaim")
 }

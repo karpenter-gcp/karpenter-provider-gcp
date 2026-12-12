@@ -33,33 +33,74 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/pem"
+	"math/big"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/require"
 )
 
-// newFuzzAttestationFixture returns a fixture whose CSR and certify structure are
-// identical in every process. `go test -fuzz` runs the target setup in each worker,
-// and a random CSR would make every seed and cached corpus input fail the embedded
-// CSR check in all but the worker that produced it. The CSR key is fixed, and
+// newFuzzAttestationFixture returns a fixture that is identical in every process.
+// `go test -fuzz` runs the target setup in each worker, and the coordinator hands
+// its seeds and cached corpus to the workers. A random CSR would fail the embedded
+// CSR check, and a random attestation key would fail the signature check, for every
+// seed in all but the process that produced it. The CSR key is fixed, and
 // ecdsa.PrivateKey.Sign is deterministic when the CSR is created with a nil rand.
-// The attestation key can stay random.
+// The RSA attestation key is derived from fixed primes (see fuzzAttestationKey) and
+// PKCS#1 v1.5 signatures are deterministic.
 func newFuzzAttestationFixture(f *testing.F) *attestationFixture {
 	f.Helper()
 	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), bytes.Repeat([]byte{1}, 32))
 	require.NoError(f, err)
 	der, err := x509.CreateCertificateRequest(nil, &x509.CertificateRequest{}, key)
 	require.NoError(f, err)
-	ak, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(f, err)
+	ak := fuzzAttestationKey()
 	data, sig := certifyKey(f, key, ak)
 	return &attestationFixture{vm: attestationVM, key: key, ak: ak, der: der, data: data, sig: sig}
 }
+
+// fuzzAttestationKey returns the same 2048-bit RSA test key in every process.
+// rsa.GenerateKey ignores a deterministic reader, and a PEM-encoded private key
+// would look like a leaked credential, so the primes are the first primes found
+// by searching upwards from SHA-256 derived starting points.
+var fuzzAttestationKey = sync.OnceValue(func() *rsa.PrivateKey {
+	const e = 65537
+	one := big.NewInt(1)
+	nextPrime := func(label string) *big.Int {
+		var seed []byte
+		for counter := byte(0); len(seed) < 128; counter++ {
+			block := sha256.Sum256([]byte{counter, label[0]})
+			seed = append(seed, block[:]...)
+		}
+		p := new(big.Int).SetBytes(seed[:128])                  // 1024 bits
+		p.SetBit(p, 1023, 1).SetBit(p, 1022, 1).SetBit(p, 0, 1) // so that the product has 2048 bits
+		for ; ; p.Add(p, big.NewInt(2)) {
+			// e must be invertible modulo p-1.
+			pMinusOne := new(big.Int).Sub(p, one)
+			if p.ProbablyPrime(20) && new(big.Int).Mod(pMinusOne, big.NewInt(e)).Sign() != 0 {
+				return p
+			}
+		}
+	}
+	p, q := nextPrime("p"), nextPrime("q")
+	phi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))
+	key := &rsa.PrivateKey{
+		PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: e},
+		D:         new(big.Int).ModInverse(big.NewInt(e), phi),
+		Primes:    []*big.Int{p, q},
+	}
+	if err := key.Validate(); err != nil {
+		panic(err)
+	}
+	key.Precompute()
+	return key
+})
 
 // FuzzVerifyAttestationProof checks that no evidence other than the genuine pair
 // verifies and that arbitrary evidence never panics.

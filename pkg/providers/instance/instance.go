@@ -795,16 +795,11 @@ func (p *DefaultProvider) insertInstance(ctx context.Context, nodeClaim *karpv1.
 			result.details, result.insufficientCapacity = capacityErr.details, true
 		}
 		if err == nil {
-			// The completed operation is the authoritative insert result; the initial
-			// response is a fallback because both are server-reported IDs. A
-			// name-based read is the last resort and must prove ownership.
+			// GCE reports the numeric ID of the created VM as the operation's target ID.
 			result.targetID = terminal.TargetId
 			if result.targetID == 0 {
-				result.targetID = op.TargetId
-			}
-			if result.targetID == 0 {
-				result.targetID, err = p.readCreatedInstanceID(ctx, nodeClaim, zone, instance.Name)
-				result.failureMessage = "failed to read the created instance: the VM incarnation is unknown"
+				err = fmt.Errorf("insert operation %s reported no target ID", op.Name)
+				result.failureMessage = "created instance has no numeric ID"
 			}
 		}
 	}

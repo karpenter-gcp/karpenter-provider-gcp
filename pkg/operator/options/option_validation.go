@@ -19,17 +19,46 @@ import (
 	"time"
 
 	"go.uber.org/multierr"
+
+	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/utils"
 )
 
 func (o *Options) Validate() error {
 	return multierr.Combine(
 		o.validateRequiredFields(),
+		o.validateProvisionMode(),
 		o.validateQuotaExceededTTL(),
 		validatePositiveDuration(stockoutTTLFlagName, o.StockoutTTL),
 		validatePositiveDuration(ipSpaceExhaustedTTLFlagName, o.IPSpaceExhaustedTTL),
 		validatePositiveDuration(unsupportedConfigurationTTLFlagName, o.UnsupportedConfigurationTTL),
 		validatePositiveDuration(launchTimeoutFlagName, o.LaunchTimeout),
 	)
+}
+
+func (o *Options) validateProvisionMode() error {
+	if o.ProvisionMode == ProvisionModeGKE {
+		return nil
+	}
+	if o.ProvisionMode != ProvisionModeSelfHosted {
+		return fmt.Errorf("invalid value %q for flag %s or env var %s, allowed values are %q and %q",
+			o.ProvisionMode, provisionModeFlagName, provisionModeEnvVarName, ProvisionModeGKE, ProvisionModeSelfHosted)
+	}
+	// Bootstrap-pool pinning is meaningless without GKE node pools.
+	if o.DefaultNodePoolTemplateName != "" {
+		return fmt.Errorf("flag %s or env var %s cannot be set when %s is %q",
+			defaultNodePoolTemplateNameFlagName, defaultNodePoolTemplateNameEnvVarName, provisionModeFlagName, ProvisionModeSelfHosted)
+	}
+	// The GC label carries the sanitized cluster name; startup fails if sanitization
+	// would produce an empty value or one over the GCE label value limit.
+	sanitized := utils.SanitizeGCELabelValue(o.ClusterName)
+	if sanitized == "" {
+		return fmt.Errorf("cluster name %q sanitizes to an empty GCE label value; set a %s containing at least one alphanumeric character",
+			o.ClusterName, gkeClusterFlagName)
+	}
+	if len(sanitized) > 63 {
+		return fmt.Errorf("cluster name %q sanitizes to a GCE label value longer than 63 characters", o.ClusterName)
+	}
+	return nil
 }
 
 func (o *Options) validateQuotaExceededTTL() error {

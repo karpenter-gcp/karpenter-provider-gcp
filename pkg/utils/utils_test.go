@@ -263,3 +263,63 @@ func TestResolveReservedResource(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeGCELabelValue(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "label-safe value unchanged",
+			input:    "my-cluster",
+			expected: "my-cluster",
+		},
+		{
+			name:     "FQDN cluster name maps dots to dashes",
+			input:    "poc0006.k8s.local",
+			expected: "poc0006-k8s-local",
+		},
+		{
+			name:     "uppercase is lowered",
+			input:    "My.Cluster",
+			expected: "my-cluster",
+		},
+		{
+			name:     "leading and trailing separators trimmed",
+			input:    ".my-cluster.",
+			expected: "my-cluster",
+		},
+		{
+			name:     "only separators sanitizes to empty",
+			input:    "---",
+			expected: "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := SanitizeGCELabelValue(tc.input)
+			assert.Equal(t, tc.expected, result)
+		})
+	}
+}
+
+func TestRegionFromLocation(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{name: "zone", input: "us-central1-a", expected: "us-central1"},
+		{name: "two-digit region zone", input: "europe-west10-b", expected: "europe-west10"},
+		{name: "region unchanged", input: "us-central1", expected: "us-central1"},
+		{name: "two-digit region unchanged", input: "europe-west10", expected: "europe-west10"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, RegionFromLocation(tc.input))
+		})
+	}
+}

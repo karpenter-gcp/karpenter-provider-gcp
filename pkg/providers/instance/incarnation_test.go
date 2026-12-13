@@ -93,7 +93,7 @@ func TestSetupInstanceLabelsStampsTheNodeClaimUID(t *testing.T) {
 	nodeClass.Spec.Labels = map[string]string{ownershipLabelKey: "spoofed-claim-uid"}
 	inst.Labels = initializeInstanceLabels(nodeClass)
 
-	(&DefaultProvider{}).setupInstanceLabels(inst, createClaim("claim"), nodeClass, "", 0)
+	(&DefaultProvider{}).setupInstanceLabels(inst, createClaim("claim"), nodeClass, 0)
 
 	require.Equal(t, testClaimUID, inst.Labels[ownershipLabelKey])
 }

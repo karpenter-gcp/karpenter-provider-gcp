@@ -429,6 +429,9 @@ func (p *DefaultProvider) isInstanceExists(ctx context.Context, zone, instanceNa
 		}
 		return nil, false, fmt.Errorf("failed to get instance: %w", err)
 	}
+	if !p.ownsComputeInstance(ctx, instance) {
+		return nil, false, nil
+	}
 	return instance, true, nil
 }
 
@@ -444,6 +447,9 @@ func (p *DefaultProvider) findInstanceByNodeClaim(ctx context.Context, nodeClaim
 				continue
 			}
 			for _, i := range items.Instances {
+				if !p.ownsComputeInstance(ctx, i) {
+					continue
+				}
 				instance = i
 				return nil
 			}
@@ -454,6 +460,16 @@ func (p *DefaultProvider) findInstanceByNodeClaim(ctx context.Context, nodeClaim
 		return nil, err
 	}
 	return instance, nil
+}
+
+// ownsComputeInstance reports whether a same-named inst belongs to this cluster. Only
+// self-hosted mode filters: its cluster-name metadata must equal clusterName and any
+// stamped cluster-location label must match clusterLocation.
+func (p *DefaultProvider) ownsComputeInstance(ctx context.Context, inst *compute.Instance) bool {
+	if !options.FromContext(ctx).IsSelfHosted() {
+		return true
+	}
+	return metadata.HasValue(inst.Metadata, metadata.ClusterNameKey, p.clusterName) && p.matchesClusterLocation(inst.Labels)
 }
 
 func lastPathSegment(value string) string {
@@ -677,16 +693,22 @@ func (p *DefaultProvider) tryCreateInstance(ctx context.Context, nodeClass *v1al
 		return nil, "", &retryableError{err}
 	}
 
-	sourceMetadata, err := p.nodePoolTemplateProvider.GetSourceTemplateMetadata(ctx)
-	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to get source template metadata")
-		return nil, zone, &retryableError{err}
-	}
+	// Self-hosted mode has no bootstrap source pool and no GKE cluster config; bootstrap
+	// material comes from the NodeClass instead.
+	var sourceMetadata *compute.Metadata
+	var clusterConfig *container.Cluster
+	if !options.FromContext(ctx).IsSelfHosted() {
+		sourceMetadata, err = p.nodePoolTemplateProvider.GetSourceTemplateMetadata(ctx)
+		if err != nil {
+			log.FromContext(ctx).Error(err, "failed to get source template metadata")
+			return nil, zone, &retryableError{err}
+		}
 
-	clusterConfig, err := p.gkeProvider.GetClusterConfig(ctx)
-	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to fetch cluster config")
-		return nil, zone, &retryableError{err}
+		clusterConfig, err = p.gkeProvider.GetClusterConfig(ctx)
+		if err != nil {
+			log.FromContext(ctx).Error(err, "failed to fetch cluster config")
+			return nil, zone, &retryableError{err}
+		}
 	}
 
 	instance, effectiveZone, retryable, err := p.getOrCreateInstance(ctx, nodeClaim, nodeClass, instanceType, sourceMetadata, clusterConfig, zone, capacityType, attemptedZones, mt, ssdCount, freeIPs)
@@ -1181,22 +1203,54 @@ func (p *DefaultProvider) buildInstance(ctx context.Context, nodeClaim *karpv1.N
 
 	isGPUInstance := instanceTypeHasGPU(instanceType)
 
-	// Setup metadata
-	instanceMetadata, err := p.setupInstanceMetadata(ctx, sourceMetadata, nodeClass, instanceType, nodeClaim, zone, capacityType, isGPUInstance, ssdCount, bootDiskSwap.SwapGiB, launch.Bootstrap)
-	if err != nil {
-		return nil, fmt.Errorf("setting up instance metadata: %w", err)
+	// In self-hosted mode NodeClass-sourced values replace GKE bootstrap metadata,
+	// tags, and labels; the image or startup script owns GPU driver setup.
+	selfHosted := options.FromContext(ctx).IsSelfHosted()
+
+	// Setup metadata, labels, network interfaces, and tags.
+	var computeMetadata *compute.Metadata
+	var instanceLabels map[string]string
+	var networkInterfaces []*compute.NetworkInterface
+	var instanceTags *compute.Tags
+	if selfHosted {
+		computeMetadata = metadata.SelfHostedComputeMetadata(
+			p.clusterName,
+			lo.FromPtr(nodeClass.Spec.StartupScript),
+			metadata.CustomMetadata(nodeClass.Spec.Metadata),
+		)
+		instanceLabels = initializeInstanceLabels(nodeClass)
+		networkInterfaces, err = p.setupSelfHostedNetworkInterfaces(nodeClass, podRange)
+		if err != nil {
+			return nil, fmt.Errorf("setting up network interfaces: %w", err)
+		}
+		// Only the NodeClass network tags: the gke-<cluster>-node firewall tags target
+		// GKE-created firewall rules that do not exist on a self-hosted cluster.
+		instanceTags = &compute.Tags{Items: lo.Uniq(lo.Map(nodeClass.Spec.NetworkTags, func(t v1alpha1.NetworkTag, _ int) string {
+			return string(t)
+		}))}
+	} else {
+		instanceMetadata, err := p.setupInstanceMetadata(ctx, sourceMetadata, nodeClass, instanceType, nodeClaim, zone, capacityType, isGPUInstance, ssdCount, bootDiskSwap.SwapGiB, launch.Bootstrap)
+		if err != nil {
+			return nil, fmt.Errorf("setting up instance metadata: %w", err)
+		}
+		patchGCFSDCacheSizeKubeEnv(instanceMetadata, int64(mt.GetMemoryMb()))
+		networkInterfaces, err = p.setupPodNetwork(clusterConfig, nodeClass, instanceMetadata, podRange)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.configureDualStackNetwork(ctx, clusterConfig, networkInterfaces); err != nil {
+			return nil, fmt.Errorf("configuring dual-stack networking: %w", err)
+		}
+		computeMetadata, err = instanceMetadata.ToComputeMetadata()
+		if err != nil {
+			return nil, fmt.Errorf("rendering instance metadata: %w", err)
+		}
+		instanceLabels = instanceMetadata.ToComputeInstanceLabels()
+		setupGKEOwnedInstanceLabels(instanceLabels, clusterConfig.Id, capacityType)
+		instanceTags = buildInstanceTags(p.clusterName, clusterConfig.Id, nodeClass.Spec.NetworkTags)
 	}
-	patchGCFSDCacheSizeKubeEnv(instanceMetadata, int64(mt.GetMemoryMb()))
-	interfaces, err := p.setupPodNetwork(clusterConfig, nodeClass, instanceMetadata, podRange)
-	if err != nil {
-		return nil, err
-	}
-	if err := p.configureDualStackNetwork(ctx, clusterConfig, interfaces); err != nil {
-		return nil, fmt.Errorf("configuring dual-stack networking: %w", err)
-	}
-	computeMetadata, err := instanceMetadata.ToComputeMetadata()
-	if err != nil {
-		return nil, fmt.Errorf("rendering instance metadata: %w", err)
+	if err := metadata.ValidateComputeMetadataSize(computeMetadata); err != nil {
+		return nil, fmt.Errorf("GCENodeClass %s: %w", nodeClass.Name, err)
 	}
 
 	serviceAccounts, err := p.setupServiceAccounts(nodeClass)
@@ -1208,13 +1262,13 @@ func (p *DefaultProvider) buildInstance(ctx context.Context, nodeClaim *karpv1.N
 		Name:              instanceName,
 		MachineType:       fmt.Sprintf("zones/%s/machineTypes/%s", zone, instanceType.Name),
 		Disks:             attachedDisks,
-		NetworkInterfaces: interfaces,
+		NetworkInterfaces: networkInterfaces,
 		MinCpuPlatform:    nodeClass.Spec.MinCpuPlatform,
 		ServiceAccounts:   serviceAccounts,
 		Metadata:          computeMetadata,
-		Labels:            instanceMetadata.ToComputeInstanceLabels(),
+		Labels:            instanceLabels,
 		Scheduling:        setupScheduling(capacityType, nodeClass),
-		Tags:              buildInstanceTags(p.clusterName, clusterConfig.Id, nodeClass.Spec.NetworkTags),
+		Tags:              instanceTags,
 	}
 	if nodeClass.Spec.NetworkConfig != nil {
 		instance.CanIpForward = nodeClass.Spec.NetworkConfig.CanIPForward
@@ -1241,7 +1295,10 @@ func (p *DefaultProvider) buildInstance(ctx context.Context, nodeClaim *karpv1.N
 	p.configureAdvancedMachineFeatures(instance, nodeClass)
 
 	// Setup karpenter built-in labels
-	p.setupInstanceLabels(instance, nodeClaim, nodeClass, clusterConfig.Id, ssdCount)
+	p.setupInstanceLabels(instance, nodeClaim, nodeClass, ssdCount)
+	if selfHosted {
+		p.setSelfHostedClusterNameLabel(instance)
+	}
 
 	return instance, nil
 }
@@ -1288,13 +1345,7 @@ func (p *DefaultProvider) setupNetworkInterfaces(cluster *container.Cluster, nod
 		}
 	}
 
-	var nic string
-	if nodeClass.Spec.GVNIC != nil {
-		nic = "VIRTIO_NET"
-		if nodeClass.Spec.GVNIC.Enabled {
-			nic = "GVNIC"
-		}
-	}
+	nic := networkInterfaceType(nodeClass)
 
 	primary := &compute.NetworkInterface{
 		Network:    network,
@@ -1314,6 +1365,16 @@ func (p *DefaultProvider) setupNetworkInterfaces(cluster *container.Cluster, nod
 	}
 
 	return ifaces
+}
+
+func networkInterfaceType(nodeClass *v1alpha1.GCENodeClass) string {
+	if nodeClass.Spec.GVNIC == nil {
+		return ""
+	}
+	if nodeClass.Spec.GVNIC.Enabled {
+		return "GVNIC"
+	}
+	return "VIRTIO_NET"
 }
 
 // applyAccessConfig sets the ONE_TO_ONE_NAT access config on iface when external is enabled,
@@ -1669,13 +1730,8 @@ func (p *DefaultProvider) configureInstanceCapacityProvision(instance *compute.I
 	if instance.Scheduling == nil {
 		instance.Scheduling = &compute.Scheduling{}
 	}
-	if instance.Labels == nil {
-		instance.Labels = map[string]string{}
-	}
-	instance.Labels["goog-gke-node-pool-provisioning-model"] = "on-demand"
 
 	if capacityType == karpv1.CapacityTypeSpot {
-		instance.Labels["goog-gke-node-pool-provisioning-model"] = "spot"
 		instance.Scheduling.ProvisioningModel = "SPOT"
 		instance.Scheduling.Preemptible = true
 		instance.Scheduling.AutomaticRestart = ptr.To(false)
@@ -1725,6 +1781,20 @@ func onHostMaintenancePolicy(instanceType *cloudprovider.InstanceType, capacityT
 	return "MIGRATE"
 }
 
+// setupGKEOwnedInstanceLabels writes the labels GKE stamps on managed nodes; only the
+// gke-mode launch path calls it, and the base32 cluster-id label needs a GKE cluster ID.
+func setupGKEOwnedInstanceLabels(labels map[string]string, clusterID, capacityType string) {
+	if id, ok := clusterIDBase32(clusterID); ok {
+		labels["goog-gke-cluster-id-base32"] = id
+	}
+	labels["goog-gke-cost-management"] = ""
+	labels["goog-gke-node"] = ""
+	labels["goog-gke-node-pool-provisioning-model"] = "on-demand"
+	if capacityType == karpv1.CapacityTypeSpot {
+		labels["goog-gke-node-pool-provisioning-model"] = "spot"
+	}
+}
+
 // configureConfidentialInstance applies the NodeClass ConfidentialInstanceType
 // to the GCE instance. When confidential compute is enabled, scheduling
 // onHostMaintenance is forced to TERMINATE since Confidential VMs cannot
@@ -1764,13 +1834,8 @@ func (p *DefaultProvider) configureAdvancedMachineFeatures(instance *compute.Ins
 // setupInstanceLabels writes controller-owned GCE labels for a new instance.
 // Kubernetes node labels are rebuilt separately in bootstrap metadata and must
 // not be copied to GCE instance labels.
-func (p *DefaultProvider) setupInstanceLabels(instance *compute.Instance, nodeClaim *karpv1.NodeClaim, nodeClass *v1alpha1.GCENodeClass, clusterID string, ssdCount int) {
+func (p *DefaultProvider) setupInstanceLabels(instance *compute.Instance, nodeClaim *karpv1.NodeClaim, nodeClass *v1alpha1.GCENodeClass, ssdCount int) {
 	maps.Copy(instance.Labels, p.karpenterGCEIdentityLabels(nodeClaim, nodeClass))
-	if id, ok := clusterIDBase32(clusterID); ok {
-		instance.Labels["goog-gke-cluster-id-base32"] = id
-	}
-	instance.Labels["goog-gke-cost-management"] = ""
-	instance.Labels["goog-gke-node"] = ""
 	// Do not set goog-k8s-node-pool-name. That is GKE-managed node pool identity;
 	// Karpenter ownership is tracked with karpenter.sh/nodepool instead.
 	instance.Labels[utils.SanitizeGCELabelValue(v1alpha1.LabelInstanceLocalSsdCount)] = strconv.Itoa(ssdCount)
@@ -1795,6 +1860,31 @@ func (p *DefaultProvider) karpenterGCEIdentityLabels(nodeClaim *karpv1.NodeClaim
 	}
 }
 
+// selfHostedClusterNameLabel returns the GCE label that scopes instances and disks to a
+// self-hosted cluster. The value is sanitized because self-hosted cluster names are
+// often FQDNs; the exact name lives in the cluster-name metadata key.
+func (p *DefaultProvider) selfHostedClusterNameLabel() (key, value string) {
+	return utils.SanitizeGCELabelValue(utils.LabelSelfHostedClusterNameKey), utils.SanitizeGCELabelValue(p.clusterName)
+}
+
+// setSelfHostedClusterNameLabel replaces the GKE cluster-name label on the instance and
+// its disks with the self-hosted one.
+func (p *DefaultProvider) setSelfHostedClusterNameLabel(instance *compute.Instance) {
+	key, value := p.selfHostedClusterNameLabel()
+	replace := func(labels map[string]string) {
+		if _, ok := labels[utils.LabelClusterNameKey]; ok {
+			delete(labels, utils.LabelClusterNameKey)
+			labels[key] = value
+		}
+	}
+	replace(instance.Labels)
+	for _, disk := range instance.Disks {
+		if disk.InitializeParams != nil {
+			replace(disk.InitializeParams.Labels)
+		}
+	}
+}
+
 func clusterIDBase32(clusterID string) (string, bool) {
 	decoded, err := hex.DecodeString(clusterID)
 	if err != nil || len(decoded) == 0 {
@@ -1816,7 +1906,11 @@ func clusterIDBase32(clusterID string) (string, bool) {
 // label as a server-side filter in syncInstances. Until then the fallback must stay to
 // avoid making pre-label instances invisible to Karpenter.
 func (p *DefaultProvider) belongsToCluster(inst *Instance) bool {
-	loc, ok := inst.Labels[utils.SanitizeGCELabelValue(utils.LabelClusterLocationKey)]
+	return p.matchesClusterLocation(inst.Labels)
+}
+
+func (p *DefaultProvider) matchesClusterLocation(labels map[string]string) bool {
+	loc, ok := labels[utils.SanitizeGCELabelValue(utils.LabelClusterLocationKey)]
 	return !ok || loc == p.clusterLocation
 }
 
@@ -2019,12 +2113,17 @@ func isInstanceNotFoundError(err error) bool {
 
 func (p *DefaultProvider) syncInstances(ctx context.Context) error {
 	var instances []*Instance
+	selfHosted := options.FromContext(ctx).IsSelfHosted()
+	clusterNameKey, clusterNameValue := utils.SanitizeGCELabelValue(utils.LabelClusterNameKey), p.clusterName
+	if selfHosted {
+		clusterNameKey, clusterNameValue = p.selfHostedClusterNameLabel()
+	}
 	filter := fmt.Sprintf(
 		"(labels.%s:* AND labels.%s:* AND labels.%s:%s)",
 		utils.SanitizeGCELabelValue(utils.LabelNodePoolKey),
 		utils.SanitizeGCELabelValue(utils.LabelGCENodeClassKey),
-		utils.SanitizeGCELabelValue(utils.LabelClusterNameKey),
-		p.clusterName,
+		clusterNameKey,
+		clusterNameValue,
 	)
 
 	zones, err := p.getZonesInRegion(ctx)
@@ -2041,6 +2140,12 @@ func (p *DefaultProvider) syncInstances(ctx context.Context) error {
 			}
 
 			for _, inst := range page.Items {
+				// Label sanitization is lossy (a.b.com and a-b.com collide), so in
+				// self-hosted mode the filter above is only coarse: admit an instance only
+				// when its cluster-name metadata equals this cluster's exact name.
+				if selfHosted && !metadata.HasValue(inst.Metadata, metadata.ClusterNameKey, p.clusterName) {
+					continue
+				}
 				instance := &Instance{
 					InstanceID:   inst.Name,
 					Name:         inst.Name,

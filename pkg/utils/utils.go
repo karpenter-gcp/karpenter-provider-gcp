@@ -35,6 +35,10 @@ const (
 	// launched for, so an existing VM is only associated with its own NodeClaim.
 	LabelNodeClaimUIDKey string = "karpenter.k8s.gcp/nodeclaim-uid"
 	LabelClusterNameKey  string = "goog-k8s-cluster-name"
+	// LabelSelfHostedClusterNameKey is the GCE label that scopes instances and disks to a
+	// self-hosted cluster. It differs from LabelClusterNameKey so gke and self-hosted
+	// clusters in one project never list each other's instances.
+	LabelSelfHostedClusterNameKey string = "karpenter.k8s.gcp/cluster-name"
 	// LabelClusterLocationKey is a well-known GCE label key used by GKE. The value is the
 	// cluster's location (region or zone, e.g. "us-central1" or "us-central1-f").
 	LabelClusterLocationKey string = "goog-k8s-cluster-location"
@@ -55,6 +59,19 @@ func GetAllSingleValuedRequirementLabels(instanceType *cloudprovider.InstanceTyp
 		}
 	}
 	return labels
+}
+
+// zoneRegexp matches a GCP zone (e.g. us-central1-a, europe-west10-b) as opposed to a
+// region (e.g. us-central1).
+var zoneRegexp = regexp.MustCompile(`^[a-z]+-[a-z]+\d+-[a-z]$`)
+
+// RegionFromLocation returns the region for a zonal location, or the location unchanged
+// when it is already a region.
+func RegionFromLocation(location string) string {
+	if zoneRegexp.MatchString(location) {
+		return location[:strings.LastIndex(location, "-")]
+	}
+	return location
 }
 
 func SanitizeGCELabelValue(s string) string {

@@ -19,10 +19,12 @@ package csr
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -67,12 +69,13 @@ func TestReconcileDoesNotReapproveDecidedRequests(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			request := bootstrapCSR(nodeRequest(t, attestationVM.Name))
+			fixture := newAttestationFixture(t)
+			request := bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 			tt.decided(request)
 			api, double := newKubeAPIDouble(t)
 			double.sarAllowed = true
-			controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-				return liveIncarnation(), nil
+			controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+				return fixtureIdentity(t, fixture), nil
 			}))
 			controller.client = &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending")}}
 
@@ -85,14 +88,15 @@ func TestReconcileDoesNotReapproveDecidedRequests(t *testing.T) {
 }
 
 func TestReconcileFailsClosedWhenClaimsCannotBeRead(t *testing.T) {
+	fixture := newAttestationFixture(t)
 	api, double := newKubeAPIDouble(t)
 	readErr := errors.New("nodeclaim read unavailable")
-	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-		return liveIncarnation(), nil
+	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+		return fixtureIdentity(t, fixture), nil
 	}))
 	controller.client = &csrReadClient{claimError: readErr}
 
-	result, err := controller.Reconcile(context.Background(), bootstrapCSR(nodeRequest(t, attestationVM.Name)))
+	result, err := controller.Reconcile(context.Background(), bootstrapCSR(encodePEMBlocks(fixture.blocks(t))))
 	require.ErrorIs(t, err, readErr)
 	require.Zero(t, result, "the failure is retried with the request's own backoff, not a fixed requeue")
 	require.Empty(t, double.recordedApprovals())
@@ -102,7 +106,8 @@ func TestReconcileFailsClosedWhenClaimsCannotBeRead(t *testing.T) {
 // lookup fails on the rate-limited retry path, not on the fixed recheck interval,
 // and leaves every other request unaffected.
 func TestReconcileRetriesTemporaryFailureWithOwnBackoff(t *testing.T) {
-	failing := legacyCSR(legacyRequestPEM(t, nil))
+	fixture := newAttestationFixture(t)
+	failing := bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 	failing.Name = "csr-failing"
 	nodeName := "karpenter-other"
 	other := registeredNodeClaim("other", nodeName, 42)
@@ -111,10 +116,10 @@ func TestReconcileRetriesTemporaryFailureWithOwnBackoff(t *testing.T) {
 
 	api, double := newKubeAPIDouble(t)
 	double.sarAllowed = true
-	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
+	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
 		return nil, errors.New("compute unavailable")
 	}))
-	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{launchedLegacyClaim(), other}}
+	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending"), other}}
 
 	result, err := controller.Reconcile(context.Background(), failing)
 	require.Error(t, err, "the temporary identity failure is reported for retry")
@@ -136,7 +141,7 @@ func TestReconcileSkipsUnrelatedRequestsBeforeReadingClaims(t *testing.T) {
 	otherSigner.Spec.SignerName = certv1.KubeletServingSignerName
 	unknownUser := kubeletCSR([]byte("unused"), "unrelated-requester")
 	api, double := newKubeAPIDouble(t)
-	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
+	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
 		t.Fatal("irrelevant requests must not read VM identity")
 		return nil, nil
 	}))
@@ -158,18 +163,20 @@ func TestReconcileRechecksOnlyRequestsThatCanStillBecomeEligible(t *testing.T) {
 	notLaunched := claimForFixture(t, "pending")
 	notLaunched.Status.ProviderID = ""
 	malformed := bootstrapCSR([]byte("not a certificate request"))
+	fixture := newAttestationFixture(t)
+	unproven := bootstrapCSR(nodeRequest(t, attestationVM.Name))
 
 	api, double := newKubeAPIDouble(t)
 	double.sarAllowed = true
-	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-		return liveIncarnation(), nil
+	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+		return fixtureIdentity(t, fixture), nil
 	}))
 	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{notLaunched}}
 
 	now := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
 	controller.now = func() time.Time { return now }
 	request := func(age time.Duration) *certv1.CertificateSigningRequest {
-		csr := bootstrapCSR(nodeRequest(t, attestationVM.Name))
+		csr := bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 		csr.CreationTimestamp = metav1.NewTime(now.Add(-age))
 		return csr
 	}
@@ -191,26 +198,31 @@ func TestReconcileRechecksOnlyRequestsThatCanStillBecomeEligible(t *testing.T) {
 		require.Equal(t, tc.want, result.RequeueAfter, "request age %s", tc.age)
 	}
 
-	result, err := controller.Reconcile(context.Background(), bootstrapCSR(nodeRequest(t, attestationVM.Name)))
+	result, err := controller.Reconcile(context.Background(), bootstrapCSR(encodePEMBlocks(fixture.blocks(t))))
 	require.NoError(t, err)
 	require.Equal(t, csrRecheckMin, result.RequeueAfter, "a request without a creation time starts the window")
 
 	result, err = controller.Reconcile(context.Background(), malformed)
 	require.NoError(t, err)
 	require.Zero(t, result, "a request that can never be valid is not queued again")
+
+	result, err = controller.Reconcile(context.Background(), unproven)
+	require.NoError(t, err)
+	require.Zero(t, result, "a TPM bootstrap request without a proof is never approved, so it is not queued again")
 	require.Empty(t, double.recordedApprovals())
 }
 
 // TestReconcileBoundsEachRequestIndependently gives every request its own deadline
 // that is released before the next one starts.
 func TestReconcileBoundsEachRequestIndependently(t *testing.T) {
-	first := legacyCSR(legacyRequestPEM(t, nil))
+	fixture := newAttestationFixture(t)
+	first := bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 	second := first.DeepCopy()
 	second.Name = "csr-next"
 	api, double := newKubeAPIDouble(t)
 	double.sarAllowed = true
 	var firstContext context.Context
-	provider := identityProviderFunc(func(ctx context.Context, _, _ string) (*instance.InstanceIncarnation, error) {
+	provider := identityProviderFunc(func(ctx context.Context, _, _ string) (*instance.InstanceIdentity, error) {
 		deadline, ok := ctx.Deadline()
 		require.True(t, ok, "each authorization attempt needs an end-to-end deadline")
 		require.LessOrEqual(t, time.Until(deadline), 30*time.Second)
@@ -220,10 +232,10 @@ func TestReconcileBoundsEachRequestIndependently(t *testing.T) {
 			return nil, context.DeadlineExceeded
 		}
 		require.ErrorIs(t, firstContext.Err(), context.Canceled, "release the first request's scope before the next")
-		return liveIncarnation(), nil
+		return fixtureIdentity(t, fixture), nil
 	})
-	controller := NewController(api, provider, disabledPolicy())
-	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{launchedLegacyClaim()}}
+	controller := newTestController(t, api, provider)
+	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending")}}
 	_, err := controller.Reconcile(context.Background(), first)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	_, err = controller.Reconcile(context.Background(), second)
@@ -234,16 +246,58 @@ func TestReconcileBoundsEachRequestIndependently(t *testing.T) {
 	require.Len(t, double.recordedReviews(), 1, "a timed-out authorization must not reach SAR or approval")
 }
 
+func TestReconcileIndependentAttestationFixture(t *testing.T) {
+	// Public synthetic fixture, independently assembled with stdlib signatures and
+	// manually encoded TPM structures; no production converter or private keys.
+	data, err := os.ReadFile("testdata/gke-attestation.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Request        string `json:"request"`
+		AttestationKey string `json:"attestationKey"`
+	}
+	require.NoError(t, json.Unmarshal(data, &fixture))
+	for _, tt := range []struct {
+		name         string
+		differentKey bool
+	}{{name: "valid"}, {name: "different CSR key", differentKey: true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := []byte(fixture.Request)
+			if tt.differentKey {
+				block, rest := pem.Decode(request)
+				require.NotNil(t, block)
+				request = append(nodeRequest(t, attestationVM.Name), rest...)
+			}
+			api, double := newKubeAPIDouble(t)
+			double.sarAllowed = true
+			controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+				return &instance.InstanceIdentity{ProjectID: attestationVM.ProjectID, ProjectNumber: attestationVM.ProjectNumber,
+					Zone: attestationVM.Zone, Name: attestationVM.Name, NumericID: attestationVM.ID, AttestationKeyPEM: fixture.AttestationKey}, nil
+			}))
+			controller.client = &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending")}}
+			_, err := controller.Reconcile(context.Background(), bootstrapCSR(request))
+			require.NoError(t, err)
+			if tt.differentKey {
+				require.Empty(t, double.recordedApprovals())
+				require.Empty(t, double.recordedReviews())
+			} else {
+				require.Len(t, double.recordedApprovals(), 1)
+				require.Len(t, double.recordedReviews(), 1)
+			}
+		})
+	}
+}
+
 func TestReconcileReportsApprovalConflict(t *testing.T) {
+	fixture := newAttestationFixture(t)
 	api, double := newKubeAPIDouble(t)
 	double.sarAllowed = true
 	double.approvalConflict = true
-	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-		return liveIncarnation(), nil
+	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+		return fixtureIdentity(t, fixture), nil
 	}))
 	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending")}}
 
-	result, err := controller.Reconcile(context.Background(), bootstrapCSR(nodeRequest(t, attestationVM.Name)))
+	result, err := controller.Reconcile(context.Background(), bootstrapCSR(encodePEMBlocks(fixture.blocks(t))))
 	require.Error(t, err, "a lost approval race is reported and retried against the reloaded request")
 	require.Zero(t, result)
 	require.Empty(t, double.recordedApprovals())
@@ -366,8 +420,9 @@ func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 func TestReconcileRecordsEnrollmentOnlyForApprovedBootstrap(t *testing.T) {
 	const nodeName = "karpenter-target"
 	enrolledAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	identity := identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-		return liveIncarnation(), nil
+	fixture := newAttestationFixture(t)
+	identity := identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+		return fixtureIdentity(t, fixture), nil
 	})
 	registeredFixtureClaim := registeredNodeClaim("registered", attestationVM.Name, attestationVM.ID)
 
@@ -378,17 +433,17 @@ func TestReconcileRecordsEnrollmentOnlyForApprovedBootstrap(t *testing.T) {
 		record bool
 	}{
 		{
-			name: "bootstrap of a launched claim",
+			name: "attested bootstrap of a launched claim",
 			csr: func(t *testing.T) *certv1.CertificateSigningRequest {
-				return bootstrapCSR(nodeRequest(t, attestationVM.Name))
+				return bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 			},
 			claims: []karpv1.NodeClaim{claimForFixture(t, "pending")},
 			record: true,
 		},
 		{
-			name: "bootstrap request for a registered claim",
+			name: "attested re-enrollment of a registered claim",
 			csr: func(t *testing.T) *certv1.CertificateSigningRequest {
-				return bootstrapCSR(nodeRequest(t, attestationVM.Name))
+				return bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 			},
 			claims: []karpv1.NodeClaim{registeredFixtureClaim},
 		},
@@ -431,23 +486,25 @@ func TestReconcileRecordsEnrollmentOnlyForApprovedBootstrap(t *testing.T) {
 }
 
 func TestReconcileRecordsNoEnrollmentWhenApprovalFails(t *testing.T) {
+	fixture := newAttestationFixture(t)
 	api, double := newKubeAPIDouble(t)
 	double.sarAllowed = true
 	double.approvalConflict = true
-	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-		return liveIncarnation(), nil
+	controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+		return fixtureIdentity(t, fixture), nil
 	}))
 	reads := &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending")}}
 	controller.client = reads
 
-	_, err := controller.Reconcile(context.Background(), bootstrapCSR(nodeRequest(t, attestationVM.Name)))
+	_, err := controller.Reconcile(context.Background(), bootstrapCSR(encodePEMBlocks(fixture.blocks(t))))
 	require.Error(t, err)
 	require.Empty(t, reads.patched, "a claim must not look enrolled while its certificate request is unapproved")
 }
 
 func TestReconcileRetriesMissedEnrollmentOnlyForOwnApprovals(t *testing.T) {
+	fixture := newAttestationFixture(t)
 	approved := func(reason string) *certv1.CertificateSigningRequest {
-		request := bootstrapCSR(nodeRequest(t, attestationVM.Name))
+		request := bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 		request.Status.Conditions = []certv1.CertificateSigningRequestCondition{{Type: certv1.CertificateApproved, Status: "True", Reason: reason}}
 		return request
 	}
@@ -468,7 +525,7 @@ func TestReconcileRetriesMissedEnrollmentOnlyForOwnApprovals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api, double := newKubeAPIDouble(t)
 			double.sarAllowed = true
-			controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
+			controller := newTestController(t, api, identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
 				t.Error("a decided request must not be attested again")
 				return nil, errors.New("unexpected identity lookup")
 			}))
@@ -492,8 +549,9 @@ func TestReconcileRetriesMissedEnrollmentOnlyForOwnApprovals(t *testing.T) {
 // request's own retry, both right after the approval and for the already approved
 // request that the retry reads back.
 func TestReconcileReportsFailedEnrollmentRecord(t *testing.T) {
-	identity := identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIncarnation, error) {
-		return liveIncarnation(), nil
+	fixture := newAttestationFixture(t)
+	identity := identityProviderFunc(func(context.Context, string, string) (*instance.InstanceIdentity, error) {
+		return fixtureIdentity(t, fixture), nil
 	})
 	patchErr := errors.New("nodeclaim patch conflict")
 
@@ -502,7 +560,7 @@ func TestReconcileReportsFailedEnrollmentRecord(t *testing.T) {
 	controller := newTestController(t, api, identity)
 	controller.client = &csrReadClient{claims: []karpv1.NodeClaim{claimForFixture(t, "pending")}, patchError: patchErr}
 
-	request := bootstrapCSR(nodeRequest(t, attestationVM.Name))
+	request := bootstrapCSR(encodePEMBlocks(fixture.blocks(t)))
 	result, err := controller.Reconcile(context.Background(), request)
 	require.ErrorIs(t, err, patchErr)
 	require.Zero(t, result)

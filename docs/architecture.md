@@ -63,7 +63,7 @@ The provider registers these controllers next to the core Karpenter controllers.
 1. A workload owner creates a pod that no node can host. Core Karpenter simulates scheduling against the `NodePool`s and `GCENodeClass`es and creates `NodeClaim` objects.
 2. The provider resolves an instance type, zone and image, and reads the bootstrap source pool's instance template through the GKE and Compute Engine APIs.
 3. The provider fetches the node's Kubernetes release hashes and configure scripts from Google-hosted storage, verifies the scripts against the hashes, renders the bootstrap metadata and creates the VM with the node service account selected by `GCENodeClass` or the controller settings.
-4. The VM boots and its kubelet submits a client certificate request. The `csr` controller approves it only if the authenticated requester and the `NodeClaim` match.
+4. The VM boots and its kubelet submits a client certificate request. The `csr` controller approves it only if the authenticated requester and the `NodeClaim` match and, for a TPM bootstrap identity, the attestation proof matches the VM launched for that `NodeClaim`.
 5. The kubelet registers the `Node`, or the `nodecreation` controller creates it. Core Karpenter then marks the `NodeClaim` registered and initialized.
 
 ### Removing a node
@@ -82,7 +82,7 @@ Maintainers publish a signed release tag. The release workflow builds and signs 
 
 1. **Kubernetes API.** Anyone who can write `GCENodeClass`, `NodePool`, `NodeClaim` or `GCECustomMachineType` objects, or modify the controller's RBAC, influences what VMs the controller creates with its Google credentials.
 2. **Controller to Google Cloud.** The controller acts with one Google service account. Its permissions are the upper bound of what a compromised controller can do in the project. The minimal role is in [`deploy/iam`](https://github.com/karpenter-gcp/karpenter-provider-gcp/tree/main/deploy/iam).
-3. **VM to cluster.** A new VM is untrusted until its certificate request is approved. GKE bootstrap credentials are shared between VMs from the same source pool, which is the limitation documented in [CSR approval](security/csr-approval.md#remaining-trust-boundary).
+3. **VM to cluster.** A new VM is untrusted until its certificate request is approved. GKE bootstrap credentials are shared between VMs from the same source pool, so the controller requires a TPM attestation proof bound to the launched VM. The limits of that check, including the weaker path for clusters with Shielded GKE Nodes disabled, are documented in [CSR approval](security/csr-approval.md#trust-and-replay-limits).
 4. **Bootstrap artifacts.** Kubernetes archives and scripts come from Google-hosted storage and run on new nodes.
 5. **Release supply chain.** Operators trust artifacts built and signed by the project's GitHub workflows.
 

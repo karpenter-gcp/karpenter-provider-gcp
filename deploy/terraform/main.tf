@@ -61,6 +61,11 @@ resource "google_container_cluster" "default" {
   # A floor, not a pin: GKE keeps auto-upgrading within the release channel.
   min_master_version = var.min_master_version
 
+  # Karpenter approves a kubelet CSR only with the native TPM attestation proof
+  # that Shielded GKE Nodes provides. GKE enables it by default on new clusters;
+  # stating it keeps that from depending on the default.
+  enable_shielded_nodes = true
+
   # Unset leaves the mode to GKE. Changing it affects only nodes created afterwards.
   dynamic "node_creation_config" {
     for_each = var.node_creation_mode == null ? [] : [var.node_creation_mode]

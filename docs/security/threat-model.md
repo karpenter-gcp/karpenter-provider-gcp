@@ -113,7 +113,7 @@ When the operator enables telemetry, the controller sends cluster usage totals a
 
 ## Not rated as threats
 
-The third-party price data is described in the [architecture](../architecture.md#actors) page. Wrong prices change only instance choice and consolidation, bounded by `NodePool` requirements and limits, so they affect cost but not the confidentiality or integrity of the cluster.
+The price data from the Cloud Billing Catalog API is described in the [architecture](../architecture.md#actors) page. Wrong prices change only instance choice and consolidation, bounded by `NodePool` requirements and limits, so they affect cost but not the confidentiality or integrity of the cluster.
 
 ## Out of scope and operator responsibilities
 

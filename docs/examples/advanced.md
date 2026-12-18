@@ -480,7 +480,7 @@ nodeSelector:
 
 If the requirements allow more than one count, Karpenter does not launch the node. The supported counts depend on the machine family and vCPU count; see the GCE [general-purpose](https://cloud.google.com/compute/docs/general-purpose-machines) and [compute-optimized](https://cloud.google.com/compute/docs/compute-optimized-machines) machine family pages.
 
-In `Ephemeral` mode, Karpenter checks a Pod's `ephemeral-storage` request against the capacity of the selected disks. Most machine types provide 375 GiB per disk. Z3 virtual machines provide 3,000 GiB, the Z3 bare-metal type `z3-highmem-192-highlssd-metal` provides 6,000 GiB, and Z4D provides 3,500 GiB. The request does not choose the count. In `RawBlock` mode, `ephemeral-storage` reflects only the boot disk.
+In `Ephemeral` mode, Karpenter checks a Pod's `ephemeral-storage` request against the capacity of the selected disks. Most machine types provide 375 GiB per disk. Z3 virtual machines provide 3,000 GiB, and the Z3 bare-metal type `z3-highmem-192-highlssd-metal` provides 6,000 GiB. Z4D virtual machines provide 3,500 GiB, and the Z4D bare-metal type `z4d-highmem-384-standardlssd-metal` provides 7,000 GiB. The request does not choose the count. In `RawBlock` mode, `ephemeral-storage` reflects only the boot disk.
 
 Z4D and Z4M support only Hyperdisk. If you specify a boot disk `category`, choose a supported Hyperdisk boot type, such as `hyperdisk-balanced`. Leave `gvnic` unset for GCE's default, or set `gvnic.enabled` to `true`. Do not set it to `false`.
 

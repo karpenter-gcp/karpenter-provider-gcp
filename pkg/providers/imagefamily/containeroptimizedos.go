@@ -252,8 +252,8 @@ func cosImageNameScope(filter string) string {
 
 // buildImageFilter describes the name scope to apply locally for the source pool's
 // K8s patch version. It uses the broad GKE COS scope when no version provider is set.
-// A failed version read is an error, not the broad scope: that scope selects the newest
-// COS image of any release, whose kubelet can refuse the source pool's configuration.
+// A failed or unparseable version read is an error, not the broad scope: that scope selects
+// the newest COS image of any release, whose kubelet can refuse the source pool's configuration.
 func (c *ContainerOptimizedOS) buildImageFilter(ctx context.Context) (string, error) {
 	if c.versionProvider == nil {
 		return broadCOSImageFilter, nil
@@ -264,8 +264,7 @@ func (c *ContainerOptimizedOS) buildImageFilter(ctx context.Context) (string, er
 	}
 	parsed, err := k8sversion.ParseGeneric(k8sVer)
 	if err != nil {
-		log.FromContext(ctx).Error(err, "failed to parse K8s version for COS image filter, using broad filter", "version", k8sVer)
-		return broadCOSImageFilter, nil
+		return "", fmt.Errorf("parsing K8s version %q for COS image filter: %w", k8sVer, err)
 	}
 	return fmt.Sprintf(`name=gke-%d%d%d-*`, parsed.Major(), parsed.Minor(), parsed.Patch()), nil
 }

@@ -353,15 +353,22 @@ func TestBuildImageFilter_FallsBackOnNilProvider(t *testing.T) {
 }
 
 // The broad scope would select the newest COS image of any release, whose kubelet can refuse
-// the source pool's configuration (issue #882), so an unreadable version fails resolution.
+// the source pool's configuration (issue #882), so an unreadable or unparseable version fails
+// resolution.
 func TestResolveImages_COS_LatestFailsWhenVersionUnreadable(t *testing.T) {
-	srv := cosImageServer(t, []*compute.Image{{Name: "gke-1359-gke1505001-cos-125-19216-760-8-c-pre", Status: "READY"}})
-	defer srv.Close()
-	readErr := errors.New("bootstrap source pool not yet discovered")
-	p := &ContainerOptimizedOS{computeService: buildComputeService(t, srv), versionProvider: &fakeVersionProvider{err: readErr}}
-	got, err := p.ResolveImages(context.Background(), "latest")
-	require.ErrorIs(t, err, readErr)
-	require.Empty(t, got)
+	for name, version := range map[string]*fakeVersionProvider{
+		"read error":  {err: errors.New("bootstrap source pool not yet discovered")},
+		"unparseable": {version: "gke.1322001"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := cosImageServer(t, []*compute.Image{{Name: "gke-1359-gke1505001-cos-125-19216-760-8-c-pre", Status: "READY"}})
+			defer srv.Close()
+			p := &ContainerOptimizedOS{computeService: buildComputeService(t, srv), versionProvider: version}
+			got, err := p.ResolveImages(context.Background(), "latest")
+			require.Error(t, err)
+			require.Empty(t, got)
+		})
+	}
 }
 
 func TestRenderVersion(t *testing.T) {

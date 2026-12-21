@@ -19,6 +19,7 @@ package imagefamily
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,9 +33,12 @@ import (
 )
 
 // fakeVersionProvider implements versionprovider.Provider for tests.
-type fakeVersionProvider struct{ version string }
+type fakeVersionProvider struct {
+	version string
+	err     error
+}
 
-func (f *fakeVersionProvider) Get(_ context.Context) (string, error) { return f.version, nil }
+func (f *fakeVersionProvider) Get(_ context.Context) (string, error) { return f.version, f.err }
 func (f *fakeVersionProvider) Inject(version string)                 {}
 
 // buildComputeService returns a compute.Service pointed at the given test server.
@@ -336,14 +340,28 @@ func TestResolveImages_DrivesArm64AndGPUVariants(t *testing.T) {
 
 func TestBuildImageFilter_UsesVersionPrefix(t *testing.T) {
 	p := &ContainerOptimizedOS{versionProvider: &fakeVersionProvider{version: "v1.35.1"}}
-	got := p.buildImageFilter(context.Background())
+	got, err := p.buildImageFilter(context.Background())
+	require.NoError(t, err)
 	require.Equal(t, `name=gke-1351-*`, got)
 }
 
 func TestBuildImageFilter_FallsBackOnNilProvider(t *testing.T) {
 	p := &ContainerOptimizedOS{}
-	got := p.buildImageFilter(context.Background())
+	got, err := p.buildImageFilter(context.Background())
+	require.NoError(t, err)
 	require.Equal(t, `name=gke-*`, got)
+}
+
+// The broad scope would select the newest COS image of any release, whose kubelet can refuse
+// the source pool's configuration (issue #882), so an unreadable version fails resolution.
+func TestResolveImages_COS_LatestFailsWhenVersionUnreadable(t *testing.T) {
+	srv := cosImageServer(t, []*compute.Image{{Name: "gke-1359-gke1505001-cos-125-19216-760-8-c-pre", Status: "READY"}})
+	defer srv.Close()
+	readErr := errors.New("bootstrap source pool not yet discovered")
+	p := &ContainerOptimizedOS{computeService: buildComputeService(t, srv), versionProvider: &fakeVersionProvider{err: readErr}}
+	got, err := p.ResolveImages(context.Background(), "latest")
+	require.ErrorIs(t, err, readErr)
+	require.Empty(t, got)
 }
 
 func TestRenderVersion(t *testing.T) {

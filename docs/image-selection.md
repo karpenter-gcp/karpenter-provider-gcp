@@ -21,11 +21,11 @@ spec:
 
 Each term in `imageSelectorTerms` must use exactly one of three selection modes:
 
-| Mode              | Fields               | Behavior                                                                                                              |
-|-------------------|----------------------|-----------------------------------------------------------------------------------------------------------------------|
+| Mode              | Fields               | Behavior                                                                                                               |
+|-------------------|----------------------|------------------------------------------------------------------------------------------------------------------------|
 | Channel reference | `family` + `channel` | Resolves to the channel's GKE build, never newer than the bootstrap pool. Nodes drift when the resolved build changes. |
-| Version pin       | `family` + `version` | Fixed image. Nodes never drift from image changes.                                                                    |
-| Raw image ID      | `id`                 | Explicit GCE image URL. Nodes never drift from image changes.                                                         |
+| Version pin       | `family` + `version` | Fixed image. Nodes never drift from image changes.                                                                     |
+| Raw image ID      | `id`                 | Explicit GCE image URL. Nodes never drift from image changes.                                                          |
 
 Images must be `READY` before use. Family discovery excludes `DEPRECATED`, `OBSOLETE`, and `DELETED` images; raw `id` selectors check status but not deprecation.
 

@@ -66,7 +66,11 @@ type ContainerOptimizedOS struct {
 
 func (c *ContainerOptimizedOS) ResolveImages(ctx context.Context, version string) (Images, error) {
 	if version == "latest" {
-		images, err := c.resolveLatestCOSImages(ctx)
+		filter, err := c.buildImageFilter(ctx)
+		if err != nil {
+			return nil, err
+		}
+		images, err := c.resolveLatestCOSImages(ctx, filter)
 		if err != nil {
 			log.FromContext(ctx).Error(err, "failed to resolve COS GKE images from image project")
 			return nil, err
@@ -135,15 +139,11 @@ func (c *ContainerOptimizedOS) resolveExactBuildCOSImage(ctx context.Context, k8
 }
 
 // Select the newest validated image per variant, continuing to older candidates during publication.
-func (c *ContainerOptimizedOS) resolveLatestCOSImages(ctx context.Context) (Images, error) {
-	filter, err := c.buildImageFilter(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (c *ContainerOptimizedOS) resolveLatestCOSImages(ctx context.Context, filter string) (Images, error) {
 	scope := cosImageNameScope(filter)
 	selected := make(map[cosVariant]*compute.Image, len(cosVariantOrder))
 	var lookupErr error
-	err = scanImages(ctx, c.computeService, cosImageProject, func(img *compute.Image) bool {
+	err := scanImages(ctx, c.computeService, cosImageProject, func(img *compute.Image) bool {
 		variant, ok := usableCOSVariant(img, scope)
 		if !ok || selected[variant] != nil {
 			return false

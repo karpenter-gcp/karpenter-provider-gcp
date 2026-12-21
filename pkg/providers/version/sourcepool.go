@@ -23,7 +23,6 @@ import (
 	"github.com/patrickmn/go-cache"
 	"google.golang.org/api/compute/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/karpenter/pkg/utils/pretty"
 
 	"github.com/karpenter-gcp/karpenter-provider-gcp/pkg/metadata"
 )
@@ -46,7 +45,6 @@ type SourceTemplateGetter interface {
 // the control plane in the same way as the cluster's GKE node pools.
 type SourcePoolProvider struct {
 	cache        *cache.Cache
-	cm           *pretty.ChangeMonitor
 	templates    SourceTemplateGetter
 	controlPlane Provider
 }
@@ -57,7 +55,6 @@ type SourcePoolProvider struct {
 func NewSourcePoolProvider(templates SourceTemplateGetter, controlPlane Provider) *SourcePoolProvider {
 	return &SourcePoolProvider{
 		cache:        cache.New(kubernetesVersionCacheTTL, cacheCleanupInterval),
-		cm:           pretty.NewChangeMonitor(),
 		templates:    templates,
 		controlPlane: controlPlane,
 	}
@@ -76,14 +73,9 @@ func (p *SourcePoolProvider) Get(ctx context.Context) (string, error) {
 	}
 	version, ok := metadata.SourceKubeletVersion(source)
 	if !ok {
-		if p.cm.HasChanged("source-pool-version", "") {
-			log.FromContext(ctx).Info("source pool template has no KUBELET_VERSION, using the control plane version")
-		}
+		log.FromContext(ctx).V(1).Info("source pool template has no KUBELET_VERSION, using the control plane version")
 		return p.controlPlane.Get(ctx)
 	}
 	p.cache.SetDefault(sourcePoolVersionCacheKey, version)
-	if p.cm.HasChanged("source-pool-version", version) {
-		log.FromContext(ctx).WithValues("version", version).V(1).Info("discovered source pool kubernetes version")
-	}
 	return version, nil
 }

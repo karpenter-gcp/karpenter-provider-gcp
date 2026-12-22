@@ -556,7 +556,9 @@ disks:
 
 An explicit category makes disk performance and cost more predictable, but it is only compatible with machine families that support that disk type. Disks that set `provisionedIOPS` or `provisionedThroughput` require an explicit compatible `category`.
 
-The NodePool `disk-type.gke.io/*` requirements described above constrain which instance types Karpenter selects; they do not select the boot disk type. Combine them with an explicit `category` to keep machine selection compatible with the fixed disk type. For the full `disks[]` field specification, see the [GCENodeClass reference](../reference/gcenodeclass.md).
+When a boot or data disk sets `category`, Karpenter excludes instance types whose machine family cannot attach that disk type, because Compute Engine rejects those launches. If none of the instance types a NodePool allows support the category, the NodePool cannot provision nodes. Machine families without known disk compatibility data are not filtered.
+
+The NodePool `disk-type.gke.io/*` requirements described above constrain which instance types Karpenter selects; they do not select the boot disk type. For the full `disks[]` field specification, see the [GCENodeClass reference](../reference/gcenodeclass.md).
 
 ### Available disk-type labels
 

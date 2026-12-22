@@ -195,6 +195,16 @@ kubeletConfiguration:
 
 > **Note:** Setting `maxParallelImagePulls` to `2` or greater requires `serializeImagePulls: false`; admission otherwise fails with `maxParallelImagePulls greater than 1 requires serializeImagePulls to be explicitly set to false`. `maxParallelImagePulls: 1` on its own is accepted without any `serializeImagePulls` change, and omitting both fields preserves the default serialized behavior.
 
+On cgroup v2 nodes, the GKE default, an out-of-memory (OOM) kill stops every process in the container. Workloads that fork short-lived children are hit hardest: a Redis `BGSAVE` child that exceeds the memory limit also takes down the Redis server. Set `singleProcessOOMKill: true` to kill only the process that ran out of memory, as on cgroup v1:
+
+```yaml
+kubeletConfiguration:
+  singleProcessOOMKill: true
+```
+
+- `singleProcessOOMKill` requires GKE 1.32.4-gke.1132000, 1.33.0-gke.1748000, or later. On cgroup v1 nodes, the kubelet accepts only `true`.
+- When omitted, nodes keep the setting from the kubelet configuration of the [bootstrap pool](../bootstrap-pool.md), or the kubelet default of `false` on cgroup v2.
+
 ### Swap
 
 Create an encrypted boot-disk swap file and let Burstable pods use it:

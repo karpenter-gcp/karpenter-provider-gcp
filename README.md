@@ -65,7 +65,7 @@ See [`docs/`](docs/) for installation, configuration, networking, troubleshootin
 
 ## Release notes / upgrades
 
-See [GitHub Releases](https://github.com/karpenter-gcp/karpenter-provider-gcp/releases) for the full changelog. See [`MIGRATION.md`](MIGRATION.md) for changes you can observe after upgrading and any steps they require.
+See [GitHub Releases](https://github.com/karpenter-gcp/karpenter-provider-gcp/releases) for the full changelog. See [`MIGRATION.md`](MIGRATION.md) for breaking changes and upgrade steps.
 
 ## Community
 

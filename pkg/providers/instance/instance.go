@@ -100,6 +100,7 @@ type Provider interface {
 	List(context.Context) ([]*Instance, error)
 	Delete(context.Context, string) error
 	CreateTags(context.Context, string, map[string]string) error
+	GetIdentity(context.Context, string, string) (*InstanceIdentity, error)
 	GetIncarnation(context.Context, string, string) (*InstanceIncarnation, error)
 }
 
@@ -1793,7 +1794,7 @@ func (p *DefaultProvider) setupInstanceLabels(instance *compute.Instance, nodeCl
 	// Karpenter ownership is tracked with karpenter.sh/nodepool instead.
 	instance.Labels[utils.SanitizeGCELabelValue(v1alpha1.LabelInstanceLocalSsdCount)] = strconv.Itoa(ssdCount)
 	// Records which NodeClaim this VM was launched for. It is an ownership
-	// association under trusted provisioning IAM, not proof of who runs on the VM.
+	// association under trusted provisioning IAM, not attestation evidence.
 	if uid := string(nodeClaim.UID); uid != "" {
 		instance.Labels[utils.SanitizeGCELabelValue(utils.LabelNodeClaimUIDKey)] = uid
 	}

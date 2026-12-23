@@ -14,9 +14,35 @@ Check these things before upgrading:
 - **Pods that select one of these labels**: a NodePool that does not define the labels no longer rejects such a pod. Karpenter launches a node of the matching capacity type for it.
 - **Pods that exclude Spot through these labels**: `DoesNotExist` and `NotIn` still match Spot nodes from the earlier release, which have no labels. In a NodePool that allows both capacity types, such pods also prevent replacement of their on-demand node with a cheaper one. Use `karpenter.sh/capacity-type: on-demand` for these pods.
 
+### Kubelet CSR approval now requires TPM attestation bound to the launched VM
+
+The `kubelet-nodepool-bootstrap` and `kubelet-bootstrap` identities must present the native GKE TPM attestation proof, checked against the live Compute VM and the numeric instance ID recorded on the NodeClaim. There is no switch to skip it. See the [CSR approval contract](docs/security/csr-approval.md).
+
+**Before upgrading:**
+
+- Update the controller's custom role from [`deploy/iam/karpenter-controller-role.yaml`](deploy/iam/karpenter-controller-role.yaml) (`gcloud iam roles update`) to add `compute.instances.getShieldedInstanceIdentity`. The chart adds `create` on `subjectaccessreviews` to the controller's ClusterRole itself; if you manage RBAC yourself, add it.
+- Run the controller in the cluster's own project (it reads the project number from its node's metadata server).
+- Keep the vTPM enabled on nodes (the Compute Engine default; `enableVtpm: false` cannot enroll).
+- To pilot first, add a NodePool budget with `nodes: "0"` and `reasons: [Drifted]` before upgrading.
+
+**Existing nodes are replaced.** New VMs carry a NodeClaim UID label and the claim records the VM ID in `karpenter.k8s.gcp/instance-numeric-id`. Earlier claims and VMs have neither, so they cannot use attested enrollment (see [Launched VMs are recorded by numeric ID and NodeClaim UID](#launched-vms-are-recorded-by-numeric-id-and-nodeclaim-uid) for claims still mid-launch). `system:node:<name>` self-renewal is unchanged and is the only renewal path for such claims. Do not backfill the annotation: it stops a same-named replacement VM from inheriting an identity.
+
+Launched, registered NodeClaims without a valid ID report drift `InstanceIncarnationDrift`, and dynamic and static NodePools replace them through normal disruption. An earlier core reason (for example `NodePoolDrifted`) can take precedence, so count affected nodes by their `Drifted` condition.
+
+- Verify enrollment of a new node under the new controller in a pilot before releasing fleet-wide drift; the default `10%` budget allows replacement as soon as the new controller reconciles.
+- Existing budgets, capacity checks, node-level `do-not-disrupt` and `terminationGracePeriod` semantics apply; there is no bypass.
+- A static pool at `limits.nodes` may delete first and refill if `TerminateFirstDrift` is enabled, so capacity dips and missing prerequisites would leave it short. Without the gate such nodes stay blocked.
+- Replacement before certificate expiry is not guaranteed. Downgrading clears the drift reason but does not migrate claims.
+
+> **Temporary bridge:** incarnation drift is planned for removal after v0.10, once upgrades from pre-incarnation versions must first roll their nodes through v0.10. It is not an automatic version cutoff.
+
+Clusters with Shielded GKE Nodes disabled keep the weaker legacy path described in [Kubelet enrollment on clusters with Shielded GKE Nodes disabled](#kubelet-enrollment-on-clusters-with-shielded-gke-nodes-disabled). The drift rule still applies to every existing node there: registered claims without a recorded VM ID report `InstanceIncarnationDrift` and are replaced once, which leaves every claim with a recorded ID. Plan this roll, and pilot it with the same `nodes: "0"` budget, even though attested enrollment is not required.
+
+**Validated** on one profile (Shielded GKE 1.36.4, COS/amd64, one dynamic NodePool): upgrading from v0.8.3 marks the old node drifted, a `nodes: "0"` budget holds the replacement back, and once relaxed the replacement enrolls with an attested CSR. **Not validated:** the legacy path on real GKE, static pools, certificate rotation, drain-time re-enrollment, other images, architectures and GKE versions. See [Proposal 0015](proposals/0015-gce-instance-bound-csr-approval.md).
+
 ### Launched VMs are recorded by numeric ID and NodeClaim UID
 
-New VMs carry a `karpenter-k8s-gcp-nodeclaim-uid` label with the NodeClaim UID, and the claim records the VM's numeric Compute Engine ID in `karpenter.k8s.gcp/instance-numeric-id`, so a VM recreated under the same name can be told apart from the one Karpenter launched. A same-named VM that belongs to another NodeClaim is no longer adopted. A NodeClaim still mid-launch when you upgrade can find a VM from the earlier release, which has no label, and does not adopt it: its create reports `InstanceIncarnationUnknown` as an insufficient-capacity error, Karpenter deletes the claim at once, and a new claim launches a new VM; see [troubleshooting](docs/troubleshooting.md#nodeclaim-is-replaced-at-launch-with-instanceincarnationunknown). Nodes launched by an earlier release are not changed or replaced, but until they are replaced they carry no VM ID and cannot use the attested enrollment added later in this stack.
+New VMs carry a `karpenter-k8s-gcp-nodeclaim-uid` label with the NodeClaim UID, and the claim records the VM's numeric Compute Engine ID in `karpenter.k8s.gcp/instance-numeric-id`, so a VM recreated under the same name can be told apart from the one Karpenter launched. A same-named VM that belongs to another NodeClaim is no longer adopted. A NodeClaim still mid-launch when you upgrade can find a VM from the earlier release, which has no label, and does not adopt it: its create reports `InstanceIncarnationUnknown` as an insufficient-capacity error, Karpenter deletes the claim at once, and a new claim launches a new VM; see [troubleshooting](docs/troubleshooting.md#nodeclaim-is-replaced-at-launch-with-instanceincarnationunknown). Nodes launched by an earlier release carry neither, so they report `InstanceIncarnationDrift` and are replaced through normal disruption; until then they cannot use attested kubelet enrollment. See [Kubelet CSR approval now requires TPM attestation bound to the launched VM](#kubelet-csr-approval-now-requires-tpm-attestation-bound-to-the-launched-vm).
 
 ### Adopted VMs keep their boot image: `compute.disks.get` required
 
@@ -26,11 +52,11 @@ When a launch is retried and Karpenter adopts the VM from the earlier attempt, i
 
 ### Kubelet enrollment on clusters with Shielded GKE Nodes disabled
 
-With Shielded GKE Nodes disabled, GKE nodes enroll as the legacy `kubelet` requester without a TPM proof. The controller now approves this only for the initial enrollment of one launched, unregistered NodeClaim whose live VM matches the numeric instance ID recorded on the claim and carries its NodeClaim UID label, only while a fresh read of the cluster setting (existing `container.clusters.get`) says disabled, and only if the original requester is allowed to `create certificatesigningrequests/nodeclient`. This is weaker than a TPM proof: the VM association does not show who sent the request, and a holder of the shared credential can ask for another eligible pending claim. See the [CSR approval contract](docs/security/csr-approval.md#legacy-bootstrap-with-shielded-gke-nodes-disabled).
+With Shielded GKE Nodes disabled, GKE nodes enroll as the legacy `kubelet` requester without a TPM proof. The controller now approves this only for the initial enrollment of one launched, unregistered NodeClaim whose live VM matches the numeric instance ID recorded on the claim and carries its NodeClaim UID label, only while a fresh read of the cluster setting (existing `container.clusters.get`) says disabled, and only if the original requester is allowed to `create certificatesigningrequests/nodeclient`. This is weaker than a TPM proof: the VM association does not show who sent the request, and a holder of the shared credential can ask for another eligible pending claim. See the [CSR approval contract](docs/security/csr-approval.md#legacy-un-attested-bootstrap).
 
-Nothing changes for clusters with Shielded GKE Nodes enabled: the `kubelet-nodepool-bootstrap`, `kubelet-bootstrap` and self-renewal approvals are unchanged, and no node is replaced.
+With Shielded GKE Nodes enabled, the `kubelet-nodepool-bootstrap` and `kubelet-bootstrap` identities require a TPM attestation proof: see [Kubelet CSR approval now requires TPM attestation bound to the launched VM](#kubelet-csr-approval-now-requires-tpm-attestation-bound-to-the-launched-vm).
 
-- The chart adds `create` on `subjectaccessreviews` to the controller's ClusterRole. If you manage RBAC yourself, add it. No GCP IAM change is needed.
+- The chart adds `create` on `subjectaccessreviews` to the controller's ClusterRole. If you manage RBAC yourself, add it. No GCP IAM change is needed for this path.
 - New VMs carry a NodeClaim UID label and the claim records the VM ID in `karpenter.k8s.gcp/instance-numeric-id`. Claims and VMs created earlier have neither, so a legacy request for them stays pending, and an unlabelled VM is no longer adopted by a new claim (`InstanceIncarnationUnknown`). There is no backfill.
 - **Not validated** on real GKE: the legacy path (it has unit tests only), certificate rotation and drain-time re-enrollment. See [Proposal 0015](proposals/0015-gce-instance-bound-csr-approval.md).
 

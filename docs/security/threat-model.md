@@ -45,8 +45,8 @@ Sorted by impact, then likelihood. Both are the maintainers' judgment of the ris
 
 A node or a holder of bootstrap credentials requests the certificate of another node and reads its workloads' secrets.
 
-- **Mitigations.** Approval is bound to the API-authenticated requester and a Karpenter-managed `NodeClaim`, bootstrap and renewal are separate, and the approver fails closed. See [CSR approval](csr-approval.md). This class was reported as [GHSA-54c4-fghw-84cc](https://github.com/karpenter-gcp/karpenter-provider-gcp/security/advisories/GHSA-54c4-fghw-84cc).
-- **Status: partially mitigated.** GKE source pools share one bootstrap username, so a holder of those credentials can still race a pending node.
+- **Mitigations.** Approval is bound to the API-authenticated requester and a Karpenter-managed `NodeClaim`, bootstrap and renewal are separate, and the approver fails closed. Both TPM bootstrap identities must also present a TPM attestation proof that matches the VM launched for the `NodeClaim`. See [CSR approval](csr-approval.md). This class was reported as [GHSA-54c4-fghw-84cc](https://github.com/karpenter-gcp/karpenter-provider-gcp/security/advisories/GHSA-54c4-fghw-84cc).
+- **Status: partially mitigated.** GKE source pools share one bootstrap username, so on a cluster with Shielded GKE Nodes disabled, where nodes enroll without a proof, a holder of those credentials can still request the certificate of another pending node. With Shielded GKE Nodes enabled the proof binds the request to the launched VM, but it does not carry a nonce, so replay of the same key is not detected.
 
 ### T2: Compromised release artifact or dependency
 
@@ -121,6 +121,6 @@ Operators remain responsible for GKE cluster hardening, network policy and firew
 
 ## Known gaps
 
-- **Shared bootstrap credentials** (T1). See [CSR approval](csr-approval.md#remaining-trust-boundary).
+- **Shared bootstrap credentials without attestation** (T1): the legacy path used when Shielded GKE Nodes is disabled, and proof replay. See [CSR approval](csr-approval.md#legacy-un-attested-bootstrap) and [trust and replay limits](csr-approval.md#trust-and-replay-limits).
 - **No independent verification of bootstrap artifacts** (T5).
 - **Key-based credentials as the chart default** (T3).

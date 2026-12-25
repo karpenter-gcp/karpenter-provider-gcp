@@ -51,6 +51,7 @@ update: tidy download ## Update go files header, CRD and generated code
 	go run ./hack/artifacthub
 	hack/docs-generate.sh
 	# Regenerate the "## Values" table of each chart README from its values.yaml comments.
+	set -eu; \
 	for chart in karpenter karpenter-crd; do \
 		helm-tool inject -i charts/$$chart/values.yaml -o charts/$$chart/README.md \
 			-t hack/helm-tool/values-table.tpl --header-search '(?m)^## Values *$$'; \
@@ -85,7 +86,8 @@ verify-deadcode: ## Check for dead code using whole-program analysis
 DOCS_FILES = $(shell find . -maxdepth 1 -type f -name "*.md") $(shell find docs proposals -name "*.md" ! -path "docs/reference/*" 2>/dev/null)
 
 docs-lint: ## Check root and docs markdown formatting (excludes generated reference docs)
-	@unformatted=$$(markdownfmt -l $(DOCS_FILES)); \
+	@set -eu; \
+	unformatted=$$(markdownfmt -l $(DOCS_FILES)); \
 	if [ -n "$$unformatted" ]; then \
 		echo "Markdown files need formatting (run 'make docs-fix'):"; echo "$$unformatted"; exit 1; \
 	fi

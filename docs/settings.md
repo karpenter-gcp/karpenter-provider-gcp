@@ -17,6 +17,8 @@ Feature gates control opt-in or experimental behaviors. They are passed as a com
 | `TerminateFirstDrift`       | `controller.featureGates.terminateFirstDrift`       | `false` | Alpha  | Allows delete-first drift when replacement capacity cannot be staged in supported constrained pools.                                                                                           |
 | `TerminateFirstRepair`      | `controller.featureGates.terminateFirstRepair`      | `false` | Alpha  | Allows delete-first modern repair in supported constrained pools; requires NodeRepair and legacy mode off.                                                                                     |
 | `PodDeletionCostManagement` | `controller.featureGates.podDeletionCostManagement` | `false` | Alpha  | Manages pod-deletion-cost annotations to favor consolidation targets during ReplicaSet scale-down.                                                                                             |
+| `NodePoolDriftBackoff`      | `controller.featureGates.nodePoolDriftBackoff`      | `false` | Alpha  | Backs off drift disruption for a NodePool after its drift replacements fail to launch.                                                                                                         |
+| `PredictionEnabled`         | `controller.featureGates.predictionEnabled`         | `false` | Alpha  | Sizes nodes with VerticalPodAutoscaler recommendations; see [VPA-informed sizing](#vpa-informed-node-sizing-alpha).                                                                            |
 
 Example Helm override to enable `NodeRepair`:
 
@@ -28,11 +30,19 @@ controller:
 
 ### Terminate-first disruption (Alpha)
 
-`terminateFirstDrift` and `terminateFirstRepair` permit a static NodePool at its node limit to delete the affected node before refilling capacity. This can temporarily reduce available capacity. Dynamic NodePools require reserved-capacity support for terminate-first fallback; GCP does not yet implement it ([#239](https://github.com/karpenter-gcp/karpenter-provider-gcp/issues/239)). These gates do not bypass disruption budgets or provide a general on-demand/Spot quota workaround. `terminateFirstRepair` is ignored when NodeRepair is disabled or legacy repair is enabled.
+`terminateFirstDrift` and `terminateFirstRepair` permit a static NodePool at its node limit to delete the affected node before refilling capacity. This can temporarily reduce available capacity. Dynamic NodePools require reserved-capacity support for terminate-first fallback; GCP does not yet implement it ([#239](https://github.com/karpenter-gcp/karpenter-provider-gcp/issues/239)). These gates do not bypass disruption budgets or provide a general on-demand/Spot quota workaround. `terminateFirstRepair` is ignored when NodeRepair is disabled or legacy repair is enabled. A static NodePool whose machine types the GCENodeClass cannot launch, because it has no usable image yet or Compute Engine refused a disk category (see [Pinning a disk type](examples/advanced.md#pinning-a-disk-type)), is held back from delete-first drift and repair, with a `DisruptionBlocked` event about full capacity reservations, instead of being replaced first.
 
 ### Pod deletion-cost management (Alpha)
 
 When `podDeletionCostManagement` is enabled, Karpenter manages `controller.kubernetes.io/pod-deletion-cost` annotations so ReplicaSet scale-down favors consolidation targets. Existing pod-deletion-cost annotations no longer influence Karpenter's disruption costs in this mode. The Helm chart grants Pod `patch` permission only when this gate is enabled; custom RBAC must grant it too.
+
+### Drift backoff (Alpha)
+
+When `nodePoolDriftBackoff` is enabled and a NodePool's drift replacements fail to launch, for example because of a stockout or quota error, Karpenter pauses drift disruption for that NodePool instead of repeatedly cycling its drifted nodes. Other disruption methods are not affected. The gate changes only karpenter-core behavior; it has no effect while nodes are not drifting.
+
+### VPA-informed node sizing (Alpha)
+
+When `predictionEnabled` is enabled, Karpenter sizes nodes during provisioning and disruption with the post-recreation resource requests recommended by a [VerticalPodAutoscaler](https://github.com/kubernetes/autoscaler/tree/master/vertical-pod-autoscaler), for pods owned by Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs or ReplicationControllers. Without the `VerticalPodAutoscaler` CRD, or without any VPA objects, it has no effect. The Helm chart grants `get`, `list` and `watch` on `verticalpodautoscalers` (`autoscaling.k8s.io`) and `jobs` (`batch`) only when this gate is enabled; custom RBAC must grant them too. Without that access, Karpenter cannot read VPAs and provisioning and disruption wait for them.
 
 ### CapacityBuffer (Alpha)
 
@@ -61,7 +71,7 @@ These options configure the controller's runtime behavior.
 
 ### Legacy node repair
 
-Modern repair respects NodePool budgets and the Node's `karpenter.sh/do-not-repair` veto, and stages replacements before deletion. `legacyNodeRepair: true` restores forceful repair without those admission controls. Conditions and tolerations are unchanged. See [Node repair](node-repair.md) and the [migration guide](../MIGRATION.md).
+Modern repair respects NodePool budgets that list the `Unhealthy` reason (budgets without `reasons` do not apply to repair) and the Node's `karpenter.sh/do-not-repair` veto, and stages replacements before deletion. `legacyNodeRepair: true` restores forceful repair without those admission controls. Conditions and tolerations are unchanged. See [Node repair](node-repair.md) and the [migration guide](../MIGRATION.md).
 
 Native in-place reboot is not supported; current GCP repair policies always replace nodes. Reboot support is tracked in [#681](https://github.com/karpenter-gcp/karpenter-provider-gcp/issues/681).
 
@@ -102,7 +112,7 @@ Dynamic Resource Allocation (DRA) is a Kubernetes API for requesting and sharing
 
 Karpenter ignores DRA requests during scheduling simulations by default (`controller.settings.ignoreDRARequests: true`). This preserves scheduling behavior for clusters without DRA drivers, the common case on GKE.
 
-Set `ignoreDRARequests` to `false` only when the cluster has DRA drivers installed and runs workloads that schedule against `ResourceClaim`s. When disabled, Karpenter registers the upstream device-allocation controller and accounts for already-published in-cluster DRA device availability. The GCP provider does not yet publish instance-type DRA device templates for provisioning new accelerator nodes ([#524](https://github.com/karpenter-gcp/karpenter-provider-gcp/issues/524)).
+Set `ignoreDRARequests` to `false` only when the cluster has DRA drivers installed and runs workloads that schedule against `ResourceClaim`s. The controller exits at startup unless the API server serves `resource.k8s.io/v1` (Kubernetes 1.34 and later). When disabled, Karpenter registers the upstream device-allocation controller and accounts for already-published in-cluster DRA device availability. The GCP provider does not yet publish instance-type DRA device templates for provisioning new accelerator nodes ([#524](https://github.com/karpenter-gcp/karpenter-provider-gcp/issues/524)).
 
 ```yaml
 controller:

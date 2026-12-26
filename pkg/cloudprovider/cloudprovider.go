@@ -380,9 +380,13 @@ func (c *CloudProvider) GetInstanceTypes(ctx context.Context, nodePool *karpv1.N
 				return it
 			}
 		}
+		// This type cannot launch with the NodeClass until it resolves a usable image. That is a NodeClass condition,
+		// not a lack of capacity, so the offering is incompatible (not just unavailable) and core does not wait for
+		// capacity to return.
 		unavailable := it.DeepCopy()
 		for _, offering := range unavailable.Offerings {
 			offering.Available = false
+			offering.Compatible = false
 		}
 		return unavailable
 	}), nil
@@ -432,11 +436,20 @@ func (c *CloudProvider) Delete(ctx context.Context, nodeClaim *karpv1.NodeClaim)
 	return c.instanceProvider.Delete(ctx, providerID)
 }
 
-func (c *CloudProvider) Reboot(_ context.Context, _ *karpv1.NodeClaim, _ string) error {
+func (c *CloudProvider) Reboot(_ context.Context, _ *karpv1.NodeClaim, _ string, _ karpv1.DisruptionReason) error {
 	return cloudprovider.NewNodeRebootNotImplementedError()
 }
 
-func (c *CloudProvider) IsDrifted(ctx context.Context, nodeClaim *karpv1.NodeClaim) (cloudprovider.DriftReason, error) {
+// GetDriftStatus reports drift as a replacement: the provider does not resolve drift in place.
+func (c *CloudProvider) GetDriftStatus(ctx context.Context, nodeClaim *karpv1.NodeClaim) (cloudprovider.DriftStatus, error) {
+	reason, err := c.driftReason(ctx, nodeClaim)
+	if err != nil || reason == "" {
+		return cloudprovider.NotDrifted, err
+	}
+	return cloudprovider.DriftStatus{Action: cloudprovider.ReplaceNode, Reason: reason}, nil
+}
+
+func (c *CloudProvider) driftReason(ctx context.Context, nodeClaim *karpv1.NodeClaim) (cloudprovider.DriftReason, error) {
 	// Not needed when GetInstanceTypes removes nodepool dependency
 	nodePoolName, ok := nodeClaim.Labels[karpv1.NodePoolLabelKey]
 	if !ok {
@@ -621,7 +634,7 @@ func (c *CloudProvider) resolveInstanceTypes(ctx context.Context, nodeClaim *kar
 	reqs := scheduling.NewNodeSelectorRequirementsWithMinValues(nodeClaim.Spec.Requirements...)
 	return lo.Filter(instanceTypes, func(i *cloudprovider.InstanceType, _ int) bool {
 		return reqs.Compatible(i.Requirements, scheduling.AllowUndefinedWellKnownLabels) == nil &&
-			len(i.Offerings.Compatible(reqs).Available()) > 0 &&
+			len(i.Offerings.Compatible(reqs).Launchable()) > 0 &&
 			resources.Fits(nodeClaim.Spec.Resources.Requests, i.Allocatable())
 	}), nil
 }

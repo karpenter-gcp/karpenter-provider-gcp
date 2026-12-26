@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/compute/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -53,12 +55,85 @@ type computeResourceRef struct {
 // bakes an out-of-date cluster CA cert into every node we launch and those nodes never join.
 // Ask GKE instead: the node pool names its managed instance groups, and each instance group names
 // the template it is running right now.
+//
+// The result is reused for sourceTemplateTTL, so a launch does not wait on the walk. The TTL is
+// short because a rotated template must reach new nodes before the old CA stops being accepted.
 func (p *DefaultProvider) GetSourceTemplateMetadata(ctx context.Context) (*compute.Metadata, error) {
 	sourcePoolName, err := p.getSourcePoolName(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("getting source pool name: %w", err)
 	}
+	if md, ok := p.cachedSourceTemplate(sourcePoolName); ok {
+		return md, nil
+	}
+	result := p.sourceTemplateFlight.DoChan(sourcePoolName, func() (any, error) {
+		if md, ok := p.cachedSourceTemplate(sourcePoolName); ok {
+			return md, nil
+		}
+		// The walk is shared by every waiting launch, so one caller's cancellation must not fail it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sourceTemplateLookupTimeout)
+		defer cancel()
+		md, err := p.resolveSourceTemplateMetadata(ctx, sourcePoolName)
+		if err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		p.sourceTemplate = cachedSourceTemplate{poolName: sourcePoolName, metadata: md, resolvedAt: time.Now()}
+		p.mu.Unlock()
+		return md, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case response := <-result:
+		if response.Err != nil {
+			return nil, response.Err
+		}
+		return cloneMetadata(response.Val.(*compute.Metadata)), nil
+	}
+}
 
+const (
+	// sourceTemplateTTL is how long resolved source template metadata is reused.
+	sourceTemplateTTL = 30 * time.Second
+	// sourceTemplateLookupTimeout bounds a shared walk, which no single caller can cancel.
+	sourceTemplateLookupTimeout = 45 * time.Second
+)
+
+type cachedSourceTemplate struct {
+	poolName   string
+	metadata   *compute.Metadata
+	resolvedAt time.Time
+}
+
+func (p *DefaultProvider) cachedSourceTemplate(poolName string) (*compute.Metadata, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	cached := p.sourceTemplate
+	if cached.metadata == nil || cached.poolName != poolName || time.Since(cached.resolvedAt) >= sourceTemplateTTL {
+		return nil, false
+	}
+	return cloneMetadata(cached.metadata), true
+}
+
+// cloneMetadata copies metadata so callers can change it without touching the cache.
+func cloneMetadata(md *compute.Metadata) *compute.Metadata {
+	clone := &compute.Metadata{Fingerprint: md.Fingerprint, Kind: md.Kind}
+	for _, item := range md.Items {
+		if item == nil {
+			continue
+		}
+		copied := *item
+		if item.Value != nil {
+			value := *item.Value
+			copied.Value = &value
+		}
+		clone.Items = append(clone.Items, &copied)
+	}
+	return clone
+}
+
+func (p *DefaultProvider) resolveSourceTemplateMetadata(ctx context.Context, sourcePoolName string) (*compute.Metadata, error) {
 	template, err := p.resolveTemplateFromNodePool(ctx, sourcePoolName)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "cannot resolve the instance template from the node pool, falling back to a label scan",
@@ -114,34 +189,40 @@ func (p *DefaultProvider) resolveTemplateFromNodePool(ctx context.Context, poolN
 	// remainder and reporting it as the pool's current template would hand the caller a stale
 	// bootstrap config while looking authoritative; giving up hands over to the label scan, which
 	// is also newest-wins and says so in the log.
-	var templateURLs []string
-	for _, instanceGroupURL := range nodePool.InstanceGroupUrls {
-		urls, err := p.instanceGroupTemplateURLs(ctx, instanceGroupURL)
-		if err != nil {
-			return nil, err
-		}
-		for _, templateURL := range urls {
-			if !slices.Contains(templateURLs, templateURL) {
-				templateURLs = append(templateURLs, templateURL)
-			}
-		}
+	groupTemplateURLs, err := readAll(ctx, nodePool.InstanceGroupUrls, p.instanceGroupTemplateURLs)
+	if err != nil {
+		return nil, err
 	}
+	templateURLs := lo.Uniq(slices.Concat(groupTemplateURLs...))
 	if len(templateURLs) == 0 {
 		return nil, fmt.Errorf("no instance template named by the instance groups of node pool %q", poolName)
 	}
 
+	templates, err := readAll(ctx, templateURLs, p.getInstanceTemplateByURL)
+	if err != nil {
+		return nil, fmt.Errorf("fetching instance template for node pool %q: %w", poolName, err)
+	}
 	var newest *compute.InstanceTemplate
-	for _, templateURL := range templateURLs {
-		template, err := p.getInstanceTemplateByURL(ctx, templateURL)
-		if err != nil {
-			return nil, fmt.Errorf("fetching instance template for node pool %q: %w", poolName, err)
-		}
+	for _, template := range templates {
 		newest = newerTemplate(newest, template)
 	}
 	if newest == nil {
 		return nil, fmt.Errorf("no instance template resolved for node pool %q", poolName)
 	}
 	return newest, nil
+}
+
+// readAll reads every URL concurrently and returns the results in order, or the first error.
+func readAll[T any](ctx context.Context, urls []string, read func(context.Context, string) (T, error)) ([]T, error) {
+	results := make([]T, len(urls))
+	group, ctx := errgroup.WithContext(ctx)
+	for i, url := range urls {
+		group.Go(func() (err error) {
+			results[i], err = read(ctx, url)
+			return err
+		})
+	}
+	return results, group.Wait()
 }
 
 // instanceGroupTemplateURLs returns the URLs of the instance templates the given managed instance

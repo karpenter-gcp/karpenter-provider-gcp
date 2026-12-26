@@ -100,16 +100,16 @@ serviceMonitor:
 | controller.featureGates.nodeRepair | bool | `false` | nodeRepair is ALPHA and is disabled by default. When enabled, Karpenter replaces nodes that fail GKE Node Problem Detector health conditions. Repairs respect disruption budgets and replacement capacity, but skip draining unhealthy nodes. |
 | controller.featureGates.podDeletionCostManagement | bool | `false` | podDeletionCostManagement is ALPHA and is disabled by default. Manages pod-deletion-cost annotations so ReplicaSet scale-down prefers nodes targeted for consolidation. When enabled, existing pod-deletion-cost annotations no longer influence Karpenter disruption costs. |
 | controller.featureGates.reservedCapacity | bool | `false` | reservedCapacity enables scheduling to reserved/committed GCP capacity. Disabled: the GCP provider does not yet implement GCE reservation support (#239). |
-| controller.featureGates.spotToSpotConsolidation | bool | `true` |  |
+| controller.featureGates.spotToSpotConsolidation | bool | `true` | Enable this will enable spot replacement consolidation for both single and multi-node consolidation. |
 | controller.featureGates.staticCapacity | bool | `false` | staticCapacity is ALPHA and is disabled by default. When enabled, a NodePool with spec.replicas set maintains a fixed number of nodes regardless of pod demand (static node pool). consolidationPolicy and consolidateAfter are ignored on static NodePools. |
 | controller.featureGates.terminateFirstDrift | bool | `false` | terminateFirstDrift is ALPHA and is disabled by default. Allows drift to terminate a node before launching its replacement on a capacity-constrained NodePool. |
 | controller.featureGates.terminateFirstRepair | bool | `false` | terminateFirstRepair is ALPHA and is disabled by default. Allows repair to terminate an unhealthy node before launching its replacement on a capacity-constrained NodePool. Only takes effect with nodeRepair enabled and legacyNodeRepair disabled. |
 | controller.healthProbe.port | int | `8081` |  |
 | controller.image.pullPolicy | string | `"IfNotPresent"` |  |
 | controller.image.repository | string | `"ghcr.io/karpenter-gcp/karpenter-provider-gcp"` |  |
-| controller.image.tag | string | `""` |  |
+| controller.image.tag | string | `""` | Overrides the chart's appVersion if set (defaults to `.Chart.AppVersion`) |
 | controller.metrics.port | int | `8080` |  |
-| controller.priorityClassName | string | `"gmp-critical"` |  |
+| controller.priorityClassName | string | `"system-cluster-critical"` | PriorityClass for the controller pod; an empty string omits it. GKE admits system-cluster-critical outside kube-system only with the ResourceQuota that `resourceQuota` creates. |
 | controller.replicaCount | int | `2` |  |
 | controller.resources.requests.cpu | string | `"500m"` |  |
 | controller.resources.requests.memory | string | `"500Mi"` |  |
@@ -132,39 +132,41 @@ serviceMonitor:
 | controller.settings.stockoutTTL | string | `""` | How long an instance type, zone and capacity type stays unavailable after a launch fails with ZONE_RESOURCE_POOL_EXHAUSTED (e.g. `2m`). Leave empty for the controller default of 5m. Must be positive. Corresponds to the STOCKOUT_TTL env var. |
 | controller.settings.telemetry | bool | `false` | Send anonymized resource totals and Spot interruption events to CloudPilot AI. Off by default. See docs/settings.md#telemetry for exactly what is sent. Corresponds to the TELEMETRY env var. |
 | controller.settings.unsupportedConfigurationTTL | string | `""` | How long an instance type, zone and capacity type stays unavailable after GCE reports the zone does not support the requested configuration (e.g. `6h`). Leave empty for the controller default of 1h. Must be positive. Corresponds to the UNSUPPORTED_CONFIGURATION_TTL env var. |
-| controller.settings.vmMemoryOverheadPercent | float | `0.065` | The VM memory overhead as a percent that will be subtracted from the total memory for all instance types. The value of `0.075` equals to 7.5%. |
+| controller.settings.vmMemoryOverheadPercent | float | `0.065` | The VM memory overhead as a percent that will be subtracted from the total memory for all instance types until a node of the same instance type and image reports its real capacity. The value of `0.075` equals to 7.5%. |
 | controller.strategy.rollingUpdate.maxUnavailable | int | `1` |  |
 | controller.terminationGracePeriodSeconds | int | `30` |  |
 | controller.tolerations | list | `[]` |  |
 | controller.topologySpreadConstraints | list | `[]` |  |
-| credentials | object | `{"enabled":true,"secretKey":"key.json","secretName":""}` | GCP credentials configuration |
-| credentials.enabled | bool | `true` | Enable or disable the use of GCP credentials secret Set to true if you want to use a Kubernetes secret for GCP authentication Set to false to rely on other authentication methods (e.g., Workload Identity, instance metadata) |
+| credentials | object |  | GCP credentials configuration |
+| credentials.enabled | bool | `true` | Enable or disable the use of GCP credentials secret. Set to true if you want to use a Kubernetes secret for GCP authentication. Set to false to rely on other authentication methods (e.g., Workload Identity, instance metadata). |
 | credentials.secretKey | string | `"key.json"` | Key within the secret that contains the service account JSON |
-| credentials.secretName | string | `""` | Name of the existing secret containing GCP credentials If not specified, defaults to "<release-name>-gcp-credentials" This secret should contain a service account key file |
+| credentials.secretName | string | `""` | Name of the existing secret containing GCP credentials. If not specified, defaults to "<release-name>-gcp-credentials". This secret should contain a service account key file. |
 | fullnameOverride | string | `""` |  |
 | imagePullSecrets | list | `[]` |  |
-| logErrorOutputPaths | list | `["stderr"]` | Log errorOutputPaths - defaults to stderr only |
+| logErrorOutputPaths | list | <pre lang="yaml">- stderr</pre> | Log errorOutputPaths - defaults to stderr only |
 | logLevel | string | `"info"` | Global log level, defaults to 'info' |
-| logOutputPaths | list | `["stdout"]` | Log outputPaths - defaults to stdout only |
+| logOutputPaths | list | <pre lang="yaml">- stdout</pre> | Log outputPaths - defaults to stdout only |
 | nameOverride | string | `""` |  |
-| node-problem-detector | object | `{"enabled":false,"hostNetwork":true,"nodeSelector":{"karpenter.sh/capacity-type":"spot"},"resources":{"limits":{"memory":"64Mi"},"requests":{"cpu":"10m","memory":"32Mi"}},"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true},"tolerations":[{"operator":"Exists"}],"volume":{"localtime":{"enabled":false}}}` | Optional node-problem-detector deployment that watches the GCE metadata server for Spot preemption notices and sets the GCESpotPreempting node condition, which Karpenter's interruption controller reacts to. Pair it with `GCENodeClass.spec.preemptionNoticeDuration: 120s` for a two-minute drain window. Uses ports 20258 (Prometheus) and 20259 (server) to avoid GKE's managed detector. See docs/spot-preemption.md. |
+| node-problem-detector | object |  | Optional node-problem-detector deployment that watches the GCE metadata server for Spot preemption notices and sets the GCESpotPreempting node condition, which Karpenter's interruption controller reacts to. Pair it with `GCENodeClass.spec.preemptionNoticeDuration: 120s` for a two-minute drain window. Uses ports 20258 (Prometheus) and 20259 (server) to avoid GKE's managed detector. See docs/spot-preemption.md. |
 | node-problem-detector.enabled | bool | `false` | Deploy node-problem-detector with the Spot preemption plugin. Off by default: GKE Standard node pools already run their own node-problem-detector, so enabling this adds a second one. It only lands on nodes matching `nodeSelector`. |
 | node-problem-detector.hostNetwork | bool | `true` | Required. The plugin reads the metadata server directly, which pods cannot do through the GKE metadata server. |
-| node-problem-detector.nodeSelector | object | `{"karpenter.sh/capacity-type":"spot"}` | Only Spot nodes need the detector; on-demand instances are never preempted. |
-| node-problem-detector.resources | object | `{"limits":{"memory":"64Mi"},"requests":{"cpu":"10m","memory":"32Mi"}}` | Resource requests and limits for the detector. |
-| node-problem-detector.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true}` | The plugin only needs network access, so drop the chart's default privileged pod. |
-| node-problem-detector.tolerations | list | `[{"operator":"Exists"}]` | Tolerate every taint so the detector reaches Spot nodes regardless of workload taints. |
-| node-problem-detector.volume | object | `{"localtime":{"enabled":false}}` | Not needed by the preemption plugin. |
+| node-problem-detector.nodeSelector | object | <pre lang="yaml">karpenter.sh/capacity-type: spot</pre> | Only Spot nodes need the detector; on-demand instances are never preempted. |
+| node-problem-detector.resources | object | <pre lang="yaml">limits:<br>  memory: 64Mi<br>requests:<br>  cpu: 10m<br>  memory: 32Mi</pre> | Resource requests and limits for the detector. |
+| node-problem-detector.securityContext | object | <pre lang="yaml">allowPrivilegeEscalation: false<br>capabilities:<br>  drop:<br>    - ALL<br>privileged: false<br>readOnlyRootFilesystem: true</pre> | The plugin only needs network access, so drop the chart's default privileged pod. |
+| node-problem-detector.tolerations | list | <pre lang="yaml">- operator: Exists</pre> | Tolerate every taint so the detector reaches Spot nodes regardless of workload taints. |
+| node-problem-detector.volume | object | <pre lang="yaml">localtime:<br>  enabled: false</pre> | Not needed by the preemption plugin. |
 | podAnnotations | object | `{}` |  |
 | podDisruptionBudget.maxUnavailable | integer or string | `nil` | Maximum number of unavailable pods. When set, takes precedence over minAvailable. |
 | podDisruptionBudget.minAvailable | int | `1` | Minimum number of available pods. Used when maxUnavailable is not set. |
 | podLabels | object | `{}` |  |
-| podSecurityContext | object | `{"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Security context applied at the pod level. |
-| securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Security context applied to the karpenter container. |
-| serviceAccount.annotations | object | `{}` |  |
-| serviceAccount.automount | bool | `true` |  |
-| serviceAccount.create | bool | `true` |  |
-| serviceAccount.name | string | `""` |  |
+| podSecurityContext | object | <pre lang="yaml">runAsNonRoot: true<br>seccompProfile:<br>  type: RuntimeDefault</pre> | Security context applied at the pod level. |
+| resourceQuota.enabled | bool | `true` | Create the ResourceQuota that GKE requires for system-node-critical and system-cluster-critical pods outside kube-system. Set to false when you install into kube-system, manage the quota yourself, or use another PriorityClass. |
+| resourceQuota.pods | integer | `nil` | Maximum number of pods in the release namespace that may use those PriorityClasses. Unset by default: the quota then only admits such pods and limits none. |
+| securityContext | object | <pre lang="yaml">allowPrivilegeEscalation: false<br>capabilities:<br>  drop:<br>    - ALL<br>readOnlyRootFilesystem: true<br>runAsNonRoot: true<br>seccompProfile:<br>  type: RuntimeDefault</pre> | Security context applied to the karpenter container. |
+| serviceAccount.annotations | object | `{}` | Annotations to add to the service account |
+| serviceAccount.automount | bool | `true` | Automatically mount a ServiceAccount's API credentials? |
+| serviceAccount.create | bool | `true` | Specifies whether a service account should be created |
+| serviceAccount.name | string | `""` | The name of the service account to use. If not set and create is true, a name is generated using the fullname template |
 | serviceMonitor.additionalLabels | object | `{}` | Additional labels for the ServiceMonitor. |
 | serviceMonitor.enabled | bool | `false` | Specifies whether a ServiceMonitor should be created. |
 | serviceMonitor.interval | string | `""` | Scrape interval for the `http-metrics` endpoint. Empty string uses the Prometheus operator's default (typically 30s). |

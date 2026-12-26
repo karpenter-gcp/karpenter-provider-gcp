@@ -120,7 +120,7 @@ DRA is a Kubernetes-level feature. Review the [Kubernetes DRA documentation](htt
 | Cluster name               | `CLUSTER_NAME`                     | `controller.settings.clusterName`                   | Yes      | GKE cluster name. Used to scope instance discovery.                                                                                                                                                                                                                                        |
 | Cluster location           | `CLUSTER_LOCATION`                 | `controller.settings.clusterLocation`               | Yes      | GKE cluster location (zone or region, e.g. `us-central1-f`).                                                                                                                                                                                                                               |
 | Node location              | `NODE_LOCATION`                    | `controller.settings.nodeLocation`                  | No       | Override zone for node placement. Defaults to cluster location.                                                                                                                                                                                                                            |
-| VM memory overhead         | `VM_MEMORY_OVERHEAD_PERCENT`       | `controller.settings.vmMemoryOverheadPercent`       | No       | Fraction of node memory reserved for OS/kubelet overhead (e.g. `0.075` = 7.5%).                                                                                                                                                                                                            |
+| VM memory overhead         | `VM_MEMORY_OVERHEAD_PERCENT`       | `controller.settings.vmMemoryOverheadPercent`       | No       | Fraction of node memory reserved for OS/kubelet overhead (e.g. `0.075` = 7.5%). Estimates memory only until a node of the same instance type and image registers; its reported capacity is used afterwards.                                                                                |
 | Bootstrap pool name        | `DEFAULT_NODEPOOL_TEMPLATE_NAME`   | `controller.settings.defaultNodePoolTemplateName`   | No       | Pin the GKE node pool used as the bootstrap metadata source. When set, Karpenter uses this pool exclusively. Leave empty to use automatic discovery (`default-pool` → first alphabetical RUNNING pool → `karpenter-fallback` creation). See [Bootstrap pool selection](bootstrap-pool.md). |
 | Default SA                 | `DEFAULT_NODEPOOL_SERVICE_ACCOUNT` | `controller.settings.defaultNodepoolServiceAccount` | No       | Default service account for provisioned nodes (see [Service account resolution](#service-account-resolution)).                                                                                                                                                                             |
 | Quota backoff              | `QUOTA_EXCEEDED_TTL`               | `controller.settings.quotaExceededTTL`              | No       | How long an instance type stays unavailable after a launch fails with `QUOTA_EXCEEDED` (default `30m`). Set to `0s` to disable (see [Quota exhaustion](#quota-exhaustion)).                                                                                                                |
@@ -147,7 +147,7 @@ It sends nothing that names a pod, node or workload. Telemetry is off by default
 
 ### Launch failure backoff
 
-When a launch fails because GCE has no capacity, Karpenter marks that instance type, zone and capacity type unavailable, deletes the NodeClaim, and creates a new NodeClaim from the remaining offerings in its next provisioning batch. How long the offering stays unavailable depends on the GCE error: `STOCKOUT_TTL` for `ZONE_RESOURCE_POOL_EXHAUSTED`, `IP_SPACE_EXHAUSTED_TTL` for `IP_SPACE_EXHAUSTED`, `UNSUPPORTED_CONFIGURATION_TTL` for `MACHINE_TYPE_UNSUPPORTED` and `configuration_availability`, and `QUOTA_EXCEEDED_TTL` for quota errors. A shorter TTL retries the offering sooner. A longer TTL moves new NodeClaims to other instance types and zones for longer.
+When a launch fails because GCE has no capacity, Karpenter marks that instance type, zone and capacity type unavailable, deletes the NodeClaim, and creates a new NodeClaim from the remaining offerings in its next provisioning batch. How long the offering stays unavailable depends on the GCE error: `STOCKOUT_TTL` for `ZONE_RESOURCE_POOL_EXHAUSTED`, `IP_SPACE_EXHAUSTED_TTL` for `IP_SPACE_EXHAUSTED`, `UNSUPPORTED_CONFIGURATION_TTL` for `MACHINE_TYPE_UNSUPPORTED` and `configuration_availability`, and `QUOTA_EXCEEDED_TTL` for quota errors. `UNSUPPORTED_CONFIGURATION_TTL` also applies when GCE refuses to attach a disk `category` to a machine type. Karpenter then skips that disk type on the machine type, or on its family for Hyperdisk Balanced, in every zone. See [Pinning a disk type](examples/advanced.md#pinning-a-disk-type). A shorter TTL retries the offering sooner. A longer TTL moves new NodeClaims to other instance types and zones for longer.
 
 Other launch errors keep the NodeClaim and retry with exponential backoff from 1s to 1m. If the NodeClaim has still not launched after `LAUNCH_TIMEOUT`, Karpenter deletes it and creates a new one. `STOCKOUT_TTL`, `IP_SPACE_EXHAUSTED_TTL`, `UNSUPPORTED_CONFIGURATION_TTL` and `LAUNCH_TIMEOUT` must be positive; `QUOTA_EXCEEDED_TTL` also accepts `0s` to disable quota backoff.
 
@@ -254,6 +254,43 @@ controller:
         matchLabels:
           app.kubernetes.io/name: karpenter
 ```
+
+## Controller PriorityClass
+
+The controller runs with `controller.priorityClassName: system-cluster-critical`, the same default as Karpenter on AWS and Azure. The class is built into Kubernetes, so it exists on every cluster.
+
+GKE admits pods that use `system-node-critical` or `system-cluster-critical` outside `kube-system` only when the namespace has a ResourceQuota that selects that PriorityClass. Without it, the ReplicaSet reports `FailedCreate` with `insufficient quota to match these scopes: [{PriorityClass In [system-node-critical system-cluster-critical]}]` and no controller pod starts. The chart therefore creates the quota in the release namespace. It also covers `system-node-critical`, which the optional [node-problem-detector](spot-preemption.md#detector-configuration) subchart uses.
+
+| Helm value                     | Default                   | Description                                                                                                                                    |
+|--------------------------------|---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| `controller.priorityClassName` | `system-cluster-critical` | PriorityClass for the controller pods. An empty string omits the field.                                                                        |
+| `resourceQuota.enabled`        | `true`                    | Create the ResourceQuota that GKE requires for `system-*-critical` pods outside `kube-system`.                                                 |
+| `resourceQuota.pods`           | `null`                    | Maximum number of pods in the release namespace that may use those classes. Unset by default: the quota only admits such pods and limits none. |
+
+### Use a different PriorityClass
+
+Any PriorityClass works as long as it exists before the controller pods are created. For example, create your own and point the chart at it. Then `resourceQuota.enabled` can be `false`, because GKE restricts only the two `system-*-critical` classes, unless you also enable node-problem-detector, which uses `system-node-critical`. User-defined classes cannot start with `system-` or exceed a value of `1000000000`:
+
+```sh
+kubectl apply -f - <<'EOF'
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: karpenter-critical
+value: 1000000000
+globalDefault: false
+description: Karpenter controller pods.
+EOF
+```
+
+```yaml
+controller:
+  priorityClassName: karpenter-critical
+resourceQuota:
+  enabled: false
+```
+
+If you install into `kube-system`, or manage the ResourceQuota yourself, set `resourceQuota.enabled: false`. Setting `controller.priorityClassName` to an empty string runs the controller at the cluster's default priority, so a full cluster can leave it unschedulable. That is not recommended for production.
 
 ## Additional Labels
 

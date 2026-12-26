@@ -6,6 +6,8 @@ Standalone YAML files for the examples below are in [`examples/`](https://github
 
 A general-purpose pool that selects spot instances when available and falls back to on-demand.
 
+Karpenter spreads new nodes over the zones the pool allows. Each node goes to a random allowed zone. For Spot, Karpenter picks among the zones with the lowest Spot price. Karpenter uses regional prices, so that is every allowed zone. To keep nodes in one zone, add a `topology.kubernetes.io/zone` requirement.
+
 See [`examples/nodeclass/default-gcenodeclass.yaml`](https://github.com/karpenter-gcp/karpenter-provider-gcp/blob/main/examples/nodeclass/default-gcenodeclass.yaml) and [`examples/nodepool/default-nodepool.yaml`](https://github.com/karpenter-gcp/karpenter-provider-gcp/blob/main/examples/nodepool/default-nodepool.yaml).
 
 ## On-demand only

@@ -80,6 +80,26 @@ To fix it, do one of the following:
 
 ---
 
+## Controller pods are not created
+
+If `kubectl get pods -n karpenter-system` shows no controller pod, the ReplicaSet could not create it. Read its events (for the optional node-problem-detector, describe its DaemonSet instead):
+
+```sh
+kubectl describe replicaset -n karpenter-system -l app.kubernetes.io/name=karpenter
+```
+
+The `FailedCreate` message names the cause:
+
+| Message                                                                                                         | Cause and fix                                                                                                                                                                            |
+|-----------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `no PriorityClass with name <name> was found`                                                                   | `controller.priorityClassName` names a class that does not exist. Create it, or set an existing one.                                                                                     |
+| `insufficient quota to match these scopes: [{PriorityClass In [system-node-critical system-cluster-critical]}]` | GKE found no ResourceQuota for `system-*-critical` pods in the namespace. Check `resourceQuota.enabled` and `kubectl get resourcequota -n karpenter-system`, or create your own quota.   |
+| `exceeded quota: <release>-critical-pods, requested: pods=1, used: pods=100, limited: pods=100`                 | You set `resourceQuota.pods` and the pods that use the `system-*-critical` classes, such as one node-problem-detector pod per Spot node, exceed it. Raise or unset `resourceQuota.pods`. |
+
+See [Controller PriorityClass](settings.md#controller-priorityclass).
+
+---
+
 ## GCENodeClass not becoming Ready
 
 ```sh
@@ -347,6 +367,7 @@ When Karpenter cannot provision an instance due to insufficient capacity (Spot o
 
 - Stockout (`ZONE_RESOURCE_POOL_EXHAUSTED`): `STOCKOUT_TTL`, default 5 minutes.
 - Unsupported configuration (`configuration_availability` or `MACHINE_TYPE_UNSUPPORTED`): `UNSUPPORTED_CONFIGURATION_TTL`, default 1 hour.
+- Disk type refused (`<category> disk type cannot be used by <machine type> machine type`): `UNSUPPORTED_CONFIGURATION_TTL`, default 1 hour. Karpenter skips that disk type on the machine type, or on its machine family for Hyperdisk Balanced, in every zone. See [Pinning a disk type](examples/advanced.md#pinning-a-disk-type).
 - IP space exhaustion (`IP_SPACE_EXHAUSTED`): `IP_SPACE_EXHAUSTED_TTL`, default 30 seconds.
 
 Karpenter skips these cached entries during zone selection, allowing the TTL to expire naturally so zones can recover and become available again.

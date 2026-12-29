@@ -38,6 +38,8 @@ Fixes #
 #### Docs and examples
 
 - [ ] `docs/` and `examples/` updated (or this PR does not affect user-facing behaviour, configuration, or APIs)
-- [ ] `MIGRATION.md` updated (or this PR does not require any migration steps)
+- [ ] `MIGRATION.md` updated (or this PR changes nothing an operator can observe or must do after upgrading)
 
 #### Special notes for your reviewer:
+
+- [ ] AI tools were used to prepare this PR (see [AI-assisted contributions](https://github.com/karpenter-gcp/karpenter-provider-gcp/blob/main/CONTRIBUTING.md#ai-assisted-contributions)).

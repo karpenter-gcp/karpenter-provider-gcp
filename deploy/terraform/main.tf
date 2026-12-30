@@ -85,6 +85,16 @@ resource "google_container_cluster" "default" {
     }
   }
 
+  # Adds the VerticalPodAutoscaler CRD and its controllers, which Karpenter's
+  # predictionEnabled gate needs. Unset leaves the setting to GKE, so a VPA
+  # enabled outside this module stays enabled. It can be switched in place.
+  dynamic "vertical_pod_autoscaling" {
+    for_each = var.vpa_enabled == null ? [] : [var.vpa_enabled]
+    content {
+      enabled = vertical_pod_autoscaling.value
+    }
+  }
+
   network    = google_compute_network.default.id
   subnetwork = google_compute_subnetwork.default.id
 

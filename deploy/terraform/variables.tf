@@ -191,6 +191,12 @@ variable "cloud_observability_enabled" {
   description = "Enable GKE-managed Cloud Logging and Cloud Monitoring components and managed Prometheus. Disabled by default, matching previous module behaviour; enable it, or ship your own observability stack, when the deployment needs cluster telemetry."
 }
 
+variable "vpa_enabled" {
+  type        = bool
+  default     = null
+  description = "Enable or disable GKE vertical Pod autoscaling, which installs the VerticalPodAutoscaler CRD and the VPA recommender, updater and admission controller. Unset leaves the setting to GKE, as in earlier module versions. Set it to true when Karpenter's predictionEnabled feature gate is used, because the gate needs the CRD."
+}
+
 variable "controller_role_id" {
   type        = string
   default     = null

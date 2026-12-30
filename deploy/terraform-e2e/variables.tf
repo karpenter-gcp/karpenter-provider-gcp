@@ -91,6 +91,12 @@ variable "cloud_observability_enabled" {
   description = "Enable GKE-managed Cloud Logging and Cloud Monitoring components and managed Prometheus for this environment."
 }
 
+variable "vpa_enabled" {
+  type        = bool
+  default     = true
+  description = "Enable GKE vertical Pod autoscaling for this environment. Keep it true: the vpa e2e suite needs the VerticalPodAutoscaler CRD, and the module would otherwise leave the setting to GKE."
+}
+
 variable "system_machine_type" {
   type        = string
   description = "Approved system-pool machine type."

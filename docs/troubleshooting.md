@@ -372,6 +372,8 @@ When Karpenter cannot provision an instance due to insufficient capacity (Spot o
 
 Karpenter skips these cached entries during zone selection, allowing the TTL to expire naturally so zones can recover and become available again.
 
+A capacity error from GCE can name other zones that have capacity for the machine type. Karpenter then retries the same instance type and capacity type in one of those zones before it tries a more expensive instance type. It uses a named zone only if the NodeClaim allows it, the instance type is offered there, and the zone is not marked unavailable. Karpenter tries each zone at most once per instance type in a launch. If the named zone is also out of capacity, the launch takes one more failed attempt before it moves on. The controller logs `retrying instance type in a zone GCE reported to have capacity` for each such retry.
+
 A NodePool limited to one machine type in one zone has no other offering to fall back to. During a stockout, its pods stay Pending until the entry expires. Lower `STOCKOUT_TTL` to retry the zone sooner. See [Launch failure backoff](settings.md#launch-failure-backoff).
 
 GCE enforces project quotas per region. When a launch fails with `QUOTA_EXCEEDED`, Karpenter marks the instance type unavailable for that capacity type in every zone of the region. The entry lasts for `QUOTA_EXCEEDED_TTL`, which defaults to 30 minutes. After you raise the quota in the Google Cloud console, wait for the TTL to expire or restart the controller to clear the entry. See [Quota exhaustion](settings.md#quota-exhaustion).

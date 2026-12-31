@@ -18,7 +18,7 @@ flowchart LR
     end
     Ctrl -->|"instances, images, machine types"| GCE["Compute Engine API"]
     Ctrl -->|"cluster, node pool config"| GKEAPI["GKE API"]
-    Ctrl -->|"price list"| Prices["Third-party price data"]
+    Ctrl -->|"Compute Engine SKU prices"| Prices["Cloud Billing Catalog API"]
     Ctrl -->|"bootstrap artifacts, hashes"| Release["Google-hosted release storage"]
     Ctrl -.->|"opt-in telemetry"| Telemetry["Telemetry endpoint"]
     GCE --> VM["Karpenter-provisioned VM<br/>(kubelet)"]
@@ -36,7 +36,7 @@ flowchart LR
 | Google Cloud APIs                           | Compute Engine and GKE, called with the controller's Google service account.                                                                              | Authoritative for instances, images, machine types and cluster configuration.                               |
 | Provisioned VM                              | A GCE instance that runs the GKE bootstrap script, requests a kubelet client certificate and registers as a node.                                         | Untrusted until its certificate request is approved. Runs customer workloads afterwards.                    |
 | Google-hosted release storage               | Serves the Kubernetes archives, hashes and configure scripts used for node bootstrap.                                                                     | Provide authentic Kubernetes release artifacts, fetched over HTTPS.                                         |
-| Price data source                           | A third-party list of GCE prices, starting from a bundled copy.                                                                                           | Supply approximate prices. They affect instance choice and consolidation, never authorization.              |
+| Cloud Billing Catalog API                   | Lists Compute Engine SKU prices. The controller computes machine type prices from them, starting from prices embedded in its release.                     | Supply list prices. They affect instance choice and consolidation, never authorization.                     |
 | Telemetry endpoint (opt-in)                 | Receives aggregate usage totals and Spot interruption events when the operator enables telemetry. Off by default. See [Telemetry](settings.md#telemetry). | Nothing. It is write-only from the controller.                                                              |
 | Preemption notice detector (optional)       | A DaemonSet that reports Spot preemption on its own node as a node condition. See [Spot preemption](spot-preemption.md).                                  | Report the condition for its own node only.                                                                 |
 | Maintainers and release pipeline            | Build, sign and publish the controller image and charts. See [RELEASE.md](../RELEASE.md).                                                                 | Produce the artifacts operators install.                                                                    |

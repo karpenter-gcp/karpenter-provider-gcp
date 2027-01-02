@@ -74,6 +74,25 @@ networkConfig:
   subnetwork: regions/us-central1/subnetworks/private-nodes
 ```
 
+## Network Service Tier of public nodes
+
+`networkConfig.networkTier` sets the [Network Service Tier](https://docs.cloud.google.com/network-tiers/docs/overview) of the external IPv4 address on every interface of a public node:
+
+```yaml
+networkConfig:
+  networkTier: Standard # or Premium
+```
+
+Karpenter uses the first of these that is set:
+
+1. `networkConfig.networkTier` on the `GCENodeClass`.
+2. The GKE cluster's network tier, if it is explicitly `Standard` or `Premium`.
+3. The Compute Engine project default, when the cluster tier is unset or `network-default`.
+
+Changing `networkTier` marks existing nodes as drifted, and Karpenter replaces them. Changing the cluster tier or the project default does not: it applies only to nodes created afterwards.
+
+Private nodes ignore this setting because they have no external IPv4 address. Cloud NAT determines the tier of their internet egress. External IPv6 addresses always use `Premium`.
+
 ## Dual-stack clusters
 
 On a dual-stack GKE cluster (stack type `IPV4_IPV6`), Karpenter gives each new node a dual-stack primary interface. This lets the node receive an IPv6 PodCIDR alongside its IPv4 range. Existing nodes keep their current interfaces.
@@ -107,6 +126,7 @@ Secondary interfaces inherit the `enablePrivateNodes` setting from the top level
 | `networkConfig.subnetwork`                               | Primary interface         | Which subnetwork to attach                 |
 | `networkConfig.enablePrivateNodes`                       | All interfaces            | Whether to assign an external IPv4 address |
 | `networkConfig.canIpForward`                             | All interfaces            | Whether to enable IP forwarding            |
+| `networkConfig.networkTier`                              | All interfaces            | Network tier of the external IPv4 address  |
 | `networkConfig.additionalNetworkInterfaces[].network`    | Per secondary interface   | Which VPC network to attach                |
 | `networkConfig.additionalNetworkInterfaces[].subnetwork` | Per secondary interface   | Which subnetwork to attach                 |
 | `subnetRangeName` / `subnetRangeNames`                   | Primary interface         | Secondary IP range(s) for pod IPs          |

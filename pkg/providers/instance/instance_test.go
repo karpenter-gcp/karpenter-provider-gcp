@@ -1935,6 +1935,61 @@ func TestSetupNetworkInterfaces_NodeClassEnablePrivateNodesWithAdditionalInterfa
 	require.Contains(t, result[1].ForceSendFields, "AccessConfigs")
 }
 
+func TestSetupNetworkInterfaces_NetworkTier(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		nodeTier     v1alpha1.NetworkTier
+		clusterTier  *containerv1.NetworkTierConfig
+		privateNodes bool
+		want         string
+	}{
+		{name: "NodeClass Standard", nodeTier: v1alpha1.NetworkTierStandard, want: "STANDARD"},
+		{name: "NodeClass Premium overrides cluster Standard", nodeTier: v1alpha1.NetworkTierPremium, clusterTier: &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_STANDARD"}, want: "PREMIUM"},
+		{name: "cluster Standard", clusterTier: &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_STANDARD"}, want: "STANDARD"},
+		{name: "cluster Premium", clusterTier: &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_PREMIUM"}, want: "PREMIUM"},
+		{name: "cluster default uses the project default", clusterTier: &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_DEFAULT"}},
+		{name: "cluster unspecified uses the project default", clusterTier: &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_UNSPECIFIED"}},
+		{name: "nothing set uses the project default"},
+		{name: "private nodes ignore both tiers", nodeTier: v1alpha1.NetworkTierStandard, clusterTier: &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_PREMIUM"}, privateNodes: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cluster := makeCluster("net", "subnet", "pods", tt.privateNodes)
+			cluster.IpAllocationPolicy.NetworkTierConfig = tt.clusterTier
+			nodeClass := &v1alpha1.GCENodeClass{Spec: v1alpha1.GCENodeClassSpec{NetworkConfig: &v1alpha1.NetworkConfig{
+				NetworkTier:                 tt.nodeTier,
+				AdditionalNetworkInterfaces: []v1alpha1.AdditionalNetworkInterface{{Subnetwork: "secondary"}},
+			}}}
+
+			result := (&DefaultProvider{}).setupNetworkInterfaces(cluster, nodeClass)
+			require.Len(t, result, 2)
+			for _, iface := range result {
+				if tt.privateNodes {
+					require.Empty(t, iface.AccessConfigs)
+					require.Contains(t, iface.ForceSendFields, "AccessConfigs")
+					continue
+				}
+				require.Len(t, iface.AccessConfigs, 1)
+				require.Equal(t, tt.want, iface.AccessConfigs[0].NetworkTier)
+			}
+		})
+	}
+
+	t.Run("cluster tier applies without a NodeClass networkConfig", func(t *testing.T) {
+		t.Parallel()
+
+		cluster := makeCluster("net", "subnet", "pods", false)
+		cluster.IpAllocationPolicy.NetworkTierConfig = &containerv1.NetworkTierConfig{NetworkTier: "NETWORK_TIER_STANDARD"}
+		result := (&DefaultProvider{}).setupNetworkInterfaces(cluster, &v1alpha1.GCENodeClass{})
+		require.Len(t, result, 1)
+		require.Equal(t, "STANDARD", result[0].AccessConfigs[0].NetworkTier)
+	})
+}
+
 func TestSetupNetworkInterfaces_AdditionalInterfacePrivateCluster(t *testing.T) {
 	t.Parallel()
 

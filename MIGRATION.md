@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+### Public nodes follow the cluster's Network Service Tier
+
+New public nodes use the GKE cluster's network tier for their external IPv4 addresses when it is explicitly `Standard` or `Premium`. Before, they always used the Compute Engine project default. After the upgrade, new nodes in such a cluster can have a different tier, with different egress pricing and routing, from existing Karpenter nodes. Existing nodes are not changed, replaced or marked as drifted.
+
+No action is required. To choose the tier yourself, set `spec.networkConfig.networkTier` on the `GCENodeClass`; this replaces its existing nodes through drift. Private nodes and clusters without an explicit tier are not affected. See [Network Service Tier of public nodes](docs/networking/private-nodes.md#network-service-tier-of-public-nodes).
+
 ### Images follow the bootstrap pool's Kubernetes version, not the control plane's
 
 `channel`, `version: latest`, Ubuntu and opaque image ID selectors now resolve against the Kubernetes version of the bootstrap source pool, read from `KUBELET_VERSION` in its instance template, instead of the control plane's version. New nodes inherit kubelet configuration, feature gates and installables from that template, and a newer kubelet can refuse them: with the control plane on 1.35 and the pool on 1.34, nodes did not register. New nodes now follow the control plane with the same lag as the pool, as before v0.9.0. See [Kubernetes version](docs/image-selection.md#kubernetes-version).

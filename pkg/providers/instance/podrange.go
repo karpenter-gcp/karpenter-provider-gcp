@@ -42,6 +42,7 @@ const (
 	accessConfigTypeDirectIPv6   = "DIRECT_IPV6"
 	externalIPv6AccessConfigName = "external-ipv6"
 	networkTierPremium           = "PREMIUM"
+	networkTierStandard          = "STANDARD"
 )
 
 // resolvedPodRangeNames returns the pod secondary range names to try at launch:

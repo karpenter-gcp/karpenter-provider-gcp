@@ -1332,22 +1332,46 @@ func (p *DefaultProvider) setupNetworkInterfaces(cluster *container.Cluster, nod
 			SubnetworkRangeName: rangeName,
 		}},
 	}
-	applyAccessConfig(primary, disableExternal)
+	tier := externalNetworkTier(cluster, nodeClass)
+	applyAccessConfig(primary, disableExternal, tier)
 
 	ifaces := []*compute.NetworkInterface{primary}
 
 	if nodeClass.Spec.NetworkConfig != nil {
-		ifaces = append(ifaces, buildAdditionalInterfaces(cluster.NetworkConfig.Network, nodeClass.Spec.NetworkConfig.AdditionalNetworkInterfaces, disableExternal, nic)...)
+		ifaces = append(ifaces, buildAdditionalInterfaces(cluster.NetworkConfig.Network, nodeClass.Spec.NetworkConfig.AdditionalNetworkInterfaces, disableExternal, tier, nic)...)
 	}
 
 	return ifaces
 }
 
+// externalNetworkTier returns the Compute Engine network tier for external IPv4 addresses:
+// the NodeClass value, then an explicit cluster tier. Empty means the project default.
+func externalNetworkTier(cluster *container.Cluster, nodeClass *v1alpha1.GCENodeClass) string {
+	if cfg := nodeClass.Spec.NetworkConfig; cfg != nil {
+		switch cfg.NetworkTier {
+		case v1alpha1.NetworkTierPremium:
+			return networkTierPremium
+		case v1alpha1.NetworkTierStandard:
+			return networkTierStandard
+		}
+	}
+	if policy := cluster.IpAllocationPolicy; policy != nil && policy.NetworkTierConfig != nil {
+		switch policy.NetworkTierConfig.NetworkTier {
+		case "NETWORK_TIER_PREMIUM":
+			return networkTierPremium
+		case "NETWORK_TIER_STANDARD":
+			return networkTierStandard
+		}
+	}
+	return ""
+}
+
 // applyAccessConfig sets the ONE_TO_ONE_NAT access config on iface when external is enabled,
 // or force-sends an empty slice so the GCP API does not insert it automatically.
-func applyAccessConfig(iface *compute.NetworkInterface, disableExternal bool) {
+// An empty tier is omitted from the request, so Compute Engine uses the project default.
+func applyAccessConfig(iface *compute.NetworkInterface, disableExternal bool, tier string) {
 	if !disableExternal {
-		iface.AccessConfigs = []*compute.AccessConfig{{Type: "ONE_TO_ONE_NAT", Name: "External NAT"}}
+		iface.AccessConfigs = []*compute.AccessConfig{{Type: "ONE_TO_ONE_NAT", Name: "External NAT", NetworkTier: tier}}
 	} else {
 		iface.ForceSendFields = []string{"AccessConfigs"}
 	}
@@ -1356,7 +1380,7 @@ func applyAccessConfig(iface *compute.NetworkInterface, disableExternal bool) {
 // buildAdditionalInterfaces builds secondary NetworkInterface objects from additionalNetworkInterfaces.
 // Subnetwork is required by the CRD schema on each entry. Network falls back to the cluster network
 // when not explicitly set, mirroring GKE's additional_node_network_configs behavior.
-func buildAdditionalInterfaces(clusterNetwork string, overrides []v1alpha1.AdditionalNetworkInterface, disableExternal bool, nic string) []*compute.NetworkInterface {
+func buildAdditionalInterfaces(clusterNetwork string, overrides []v1alpha1.AdditionalNetworkInterface, disableExternal bool, tier, nic string) []*compute.NetworkInterface {
 	ifaces := make([]*compute.NetworkInterface, 0, len(overrides))
 	for _, override := range overrides {
 		network := clusterNetwork
@@ -1368,7 +1392,7 @@ func buildAdditionalInterfaces(clusterNetwork string, overrides []v1alpha1.Addit
 			Subnetwork: override.Subnetwork,
 			NicType:    nic,
 		}
-		applyAccessConfig(iface, disableExternal)
+		applyAccessConfig(iface, disableExternal, tier)
 		ifaces = append(ifaces, iface)
 	}
 	return ifaces

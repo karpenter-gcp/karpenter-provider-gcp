@@ -821,6 +821,16 @@ spec:
                       (no external IP). When unset, defaults to the cluster's EnablePrivateNodes setting.
                       Mirrors GKE node pool network_config.enable_private_nodes.
                     type: boolean
+                  networkTier:
+                    description: |-
+                      NetworkTier is the Network Service Tier of the external IPv4 address on every interface.
+                      When unset, defaults to the cluster's tier, or to the Compute Engine project default if the
+                      cluster does not set one. Nodes without an external IPv4 address ignore it: Cloud NAT
+                      determines the tier of their internet egress.
+                    enum:
+                    - Premium
+                    - Standard
+                    type: string
                   subnetwork:
                     description: |-
                       Subnetwork is the subnetwork for the primary network interface.

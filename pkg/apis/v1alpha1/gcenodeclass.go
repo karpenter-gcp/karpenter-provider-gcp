@@ -231,6 +231,15 @@ type VirtualNIC struct {
 	Enabled bool `json:"enabled"`
 }
 
+// NetworkTier is the Network Service Tier of a node's external IPv4 address.
+// +kubebuilder:validation:Enum=Premium;Standard
+type NetworkTier string
+
+const (
+	NetworkTierPremium  NetworkTier = "Premium"
+	NetworkTierStandard NetworkTier = "Standard"
+)
+
 // NetworkConfig holds network settings for provisioned nodes.
 type NetworkConfig struct {
 	// EnablePrivateNodes controls whether provisioned nodes have internal IP addresses only
@@ -242,6 +251,12 @@ type NetworkConfig struct {
 	// Defaults to false.
 	// +optional
 	CanIPForward bool `json:"canIpForward,omitempty"`
+	// NetworkTier is the Network Service Tier of the external IPv4 address on every interface.
+	// When unset, defaults to the cluster's tier, or to the Compute Engine project default if the
+	// cluster does not set one. Nodes without an external IPv4 address ignore it: Cloud NAT
+	// determines the tier of their internet egress.
+	// +optional
+	NetworkTier NetworkTier `json:"networkTier,omitempty"`
 	// Subnetwork is the subnetwork for the primary network interface.
 	// Format: projects/{project}/regions/{region}/subnetworks/{name}
 	// When unset, defaults to the cluster's primary subnetwork.

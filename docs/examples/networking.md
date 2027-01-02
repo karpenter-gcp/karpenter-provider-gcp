@@ -22,6 +22,18 @@ This relaxes Compute Engine's source IP checks on every VM interface. Enable it 
 
 Changing the value marks existing NodeClaims as drifted. Karpenter applies the new value when it creates replacement VMs, subject to the NodePool's disruption settings.
 
+## Network Service Tier
+
+Set the [Network Service Tier](https://docs.cloud.google.com/network-tiers/docs/overview) of public nodes' external IPv4 addresses. Valid values are `Standard` and `Premium`.
+
+```yaml
+spec:
+  networkConfig:
+    networkTier: Standard
+```
+
+See [Network Service Tier of public nodes](../networking/private-nodes.md#network-service-tier-of-public-nodes) for the default and how changes affect existing nodes.
+
 ## Custom subnetwork
 
 Place Karpenter nodes in a specific subnetwork, rather than the cluster's default subnet.

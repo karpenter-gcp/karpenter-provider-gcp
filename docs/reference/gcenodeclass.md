@@ -461,6 +461,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `enablePrivateNodes` _boolean_ | EnablePrivateNodes controls whether provisioned nodes have internal IP addresses only<br />(no external IP). When unset, defaults to the cluster's EnablePrivateNodes setting.<br />Mirrors GKE node pool network_config.enable_private_nodes. |  | Optional: \{\} <br /> |
 | `canIpForward` _boolean_ | CanIPForward enables Compute Engine IP forwarding on all VM interfaces.<br />Defaults to false. |  | Optional: \{\} <br /> |
+| `networkTier` _[NetworkTier](#networktier)_ | NetworkTier is the Network Service Tier of the external IPv4 address on every interface.<br />When unset, defaults to the cluster's tier, or to the Compute Engine project default if the<br />cluster does not set one. Nodes without an external IPv4 address ignore it: Cloud NAT<br />determines the tier of their internet egress. |  | Enum: [Premium Standard] <br />Optional: \{\} <br /> |
 | `subnetwork` _string_ | Subnetwork is the subnetwork for the primary network interface.<br />Format: projects/\{project\}/regions/\{region\}/subnetworks/\{name\}<br />When unset, defaults to the cluster's primary subnetwork.<br />Mirrors GKE node pool network_config.subnetwork. |  | Optional: \{\} <br /> |
 | `additionalNetworkInterfaces` _[AdditionalNetworkInterface](#additionalnetworkinterface) array_ | AdditionalNetworkInterfaces adds secondary network interfaces to provisioned nodes.<br />Each entry must specify a subnetwork.<br />Mirrors GKE node pool network_config.additional_node_network_configs. |  | MaxItems: 7 <br />Optional: \{\} <br /> |
 
@@ -481,6 +482,24 @@ _Validation:_
 _Appears in:_
 - [GCENodeClassSpec](#gcenodeclassspec)
 
+
+
+#### NetworkTier
+
+_Underlying type:_ _string_
+
+NetworkTier is the Network Service Tier of a node's external IPv4 address.
+
+_Validation:_
+- Enum: [Premium Standard]
+
+_Appears in:_
+- [NetworkConfig](#networkconfig)
+
+| Field | Description |
+| --- | --- |
+| `Premium` |  |
+| `Standard` |  |
 
 
 #### ResourceManagerTagValue

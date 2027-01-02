@@ -71,6 +71,15 @@ func TestGCENodeClassCRDFreeIPCount(t *testing.T) {
 	require.NotContains(t, rangeSchema.Properties, "utilization")
 }
 
+func TestGCENodeClassCRDNetworkTier(t *testing.T) {
+	networkConfig := specSchema(t).Properties["networkConfig"]
+	field, ok := networkConfig.Properties["networkTier"]
+	require.True(t, ok)
+	require.NotContains(t, networkConfig.Required, "networkTier")
+	values := lo.Map(field.Enum, func(v apiextensionsv1.JSON, _ int) string { return string(v.Raw) })
+	require.ElementsMatch(t, []string{`"Premium"`, `"Standard"`}, values)
+}
+
 func kubeletConfigurationSchema(t *testing.T) apiextensionsv1.JSONSchemaProps {
 	t.Helper()
 	return specSchema(t).Properties["kubeletConfiguration"]
